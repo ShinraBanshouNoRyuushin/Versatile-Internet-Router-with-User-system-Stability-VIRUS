@@ -23,12 +23,11 @@ jobs:
       - name: Checkout VIRUS Repository
         uses: actions/checkout@v7
 
-      - name: Verify C++23 MinGW-w64 Toolchain
+      - name: Verify C++23 MinGW-w64 Toolchain & Python Media Tools
         shell: pwsh
         run: |
           g++ --version
-          ffmpeg -version | Select-Object -First 2
-          python -m pip install --quiet pillow
+          python -m pip install --quiet pillow imageio-ffmpeg
 
       - name: Build VIRUS.exe & Native C++23 Unit Tests
         shell: pwsh

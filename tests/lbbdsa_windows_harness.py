@@ -390,8 +390,10 @@ def main():
             time.sleep(0.5)
 
         mp4_path = OUT_DIR / "virus_lbbdsa_walkthrough.mp4"
+        import imageio_ffmpeg
+        ffmpeg_exe = shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
         subprocess.run([
-            "ffmpeg", "-y", "-framerate", "2",
+            ffmpeg_exe, "-y", "-framerate", "2",
             "-i", str(FRAMES_DIR / "frame_%04d.png"),
             "-vf", "format=yuv420p",
             "-c:v", "libx264", "-crf", "20", "-movflags", "+faststart",

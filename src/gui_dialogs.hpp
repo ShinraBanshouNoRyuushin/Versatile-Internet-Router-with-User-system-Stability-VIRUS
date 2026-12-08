@@ -359,7 +359,7 @@ inline bool show_proxy_servers_dialog(HWND parent, ProxifierProfile& prof, uint3
     mk(L"BUTTON", L"Remove", 0, 566, 100, 92, 28, 4003);
     mk(L"BUTTON", L"Check", 0, 566, 142, 92, 28, 4004);
 
-    st.st_check = mk(L"STATIC", L"Select a proxy and click Check to test live latency & connectivity.", 0, 14, 238, 640, 20, 4011);
+    st.st_check = mk(L"STATIC", L"Select a proxy and click Check to test live latency & connectivity.", SS_NOPREFIX, 14, 238, 640, 20, 4011);
 
     mk(L"STATIC", L"Proxy Chains (Simple / Redundancy Failover / Load Balancing):", 0, 14, 266, 520, 18);
     st.lv_chains = mk(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER, 14, 288, 540, 105, 4012);

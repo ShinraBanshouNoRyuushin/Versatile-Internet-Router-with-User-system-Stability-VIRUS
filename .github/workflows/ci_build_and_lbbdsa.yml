@@ -93,6 +93,9 @@ jobs:
             - #2 — Leak-Free Sing-box + Wintun User-Space Bridge & Zero-Kernel-Driver Routing Engine
             - #3 — Proxifier v4-Faithful Native Win32/GDI+ GUI with Live Connections, Traffic Graph, Adapters & Output Log
             - #4 — Node-24 Windows VM CI/CD Pipeline & Video-First LBBDSA Verification Harness
+            - #5 — Fix Win32 ampersand mnemonic underline in Adapters tab, Output header, and Proxy Servers status label (LBBDSA Loop 1)
+            - #6 — Fix Status Bar rightmost User-System Stability segment clipping at default 1180px width (LBBDSA Loop 1)
+            - #7 — Format 100 Gbps adapter speeds and widen Role / Status column in Adapters & Uplink tab (LBBDSA Loop 1)
 
             ### Verification Highlights (`windows-latest` LBBDSA)
             - Native C++23 unit test suite: **100% PASS**

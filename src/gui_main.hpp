@@ -229,7 +229,7 @@ private:
         TCITEMW ti{}; ti.mask = TCIF_TEXT;
         ti.pszText = const_cast<wchar_t*>(L"Statistics");
         TabCtrl_InsertItem(tab_right_, 0, &ti);
-        ti.pszText = const_cast<wchar_t*>(L"Adapters & Uplink");
+        ti.pszText = const_cast<wchar_t*>(L"Adapters && Uplink");
         TabCtrl_InsertItem(tab_right_, 1, &ti);
 
         lv_stats_ = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
@@ -245,14 +245,14 @@ private:
                                        0, 0, 100, 100, hwnd_, reinterpret_cast<HMENU>(2004), hinst_, nullptr);
         ListView_SetExtendedListViewStyle(lv_adapters_, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES);
         SendMessageW(lv_adapters_, WM_SETFONT, reinterpret_cast<WPARAM>(font_ui_), TRUE);
-        add_col(lv_adapters_, 0, L"Adapter", 150);
-        add_col(lv_adapters_, 1, L"IPv4", 105);
-        add_col(lv_adapters_, 2, L"Gateway", 95);
-        add_col(lv_adapters_, 3, L"Speed", 70);
-        add_col(lv_adapters_, 4, L"Role / Status", 130);
+        add_col(lv_adapters_, 0, L"Adapter", 115);
+        add_col(lv_adapters_, 1, L"IPv4", 98);
+        add_col(lv_adapters_, 2, L"Gateway", 92);
+        add_col(lv_adapters_, 3, L"Speed", 78);
+        add_col(lv_adapters_, 4, L"Role / Status", 165);
 
         // 5. Bottom Pane: Live Color-Coded Output Log
-        lbl_output_ = CreateWindowExW(0, L"STATIC", L"  Output (Live System & Network Endpoints Log)", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE, 0, 0, 100, 22, hwnd_, nullptr, hinst_, nullptr);
+        lbl_output_ = CreateWindowExW(0, L"STATIC", L"  Output (Live System & Network Endpoints Log)", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE | SS_NOPREFIX, 0, 0, 100, 22, hwnd_, nullptr, hinst_, nullptr);
         SendMessageW(lbl_output_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
 
         lb_output_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
@@ -277,7 +277,7 @@ private:
         int sb_h = 24;
         MoveWindow(hwnd_toolbar_, 0, 0, W, tb_h, TRUE);
         MoveWindow(hwnd_status_, 0, H - sb_h, W, sb_h, TRUE);
-        int parts[5] = {175, 365, 650, 910, -1};
+        int parts[5] = {static_cast<int>(W * 0.14), static_cast<int>(W * 0.29), static_cast<int>(W * 0.54), static_cast<int>(W * 0.74), -1};
         SendMessageW(hwnd_status_, SB_SETPARTS, 5, reinterpret_cast<LPARAM>(parts));
 
         int body_y = tb_h + 2;
@@ -563,7 +563,7 @@ private:
                 std::wstring w0 = utf8_to_wide(a.friendly_name);
                 std::wstring w1 = utf8_to_wide(a.ipv4.empty() ? "-" : a.ipv4);
                 std::wstring w2 = utf8_to_wide(a.gateway.empty() ? "-" : a.gateway);
-                std::wstring w3 = a.link_speed_mbps > 0 ? (std::to_wstring(a.link_speed_mbps) + L" Mbps") : L"-";
+                std::wstring w3 = (a.link_speed_mbps >= 1000) ? (std::to_wstring(a.link_speed_mbps / 1000) + L" Gbps") : (a.link_speed_mbps > 0 ? (std::to_wstring(a.link_speed_mbps) + L" Mbps") : L"-");
                 std::string role = a.is_virus_tun ? "VIRUS TUN (gVisor)"
                                  : (a.is_active_uplink ? "ACTIVE UPLINK" : (a.is_up ? (a.is_virtual ? "Virtual Up" : "Physical Up") : "Down"));
                 std::wstring w4 = utf8_to_wide(role);

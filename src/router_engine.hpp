@@ -494,7 +494,7 @@ private:
     }
 
     void handle_client(SOCKET raw_cs, uint16_t cli_port) {
-        net::UniqueSocket client(raw_cs);
+        UniqueSocket client(raw_cs);
         DWORD to = 30000;
         setsockopt(client.get(), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
         setsockopt(client.get(), SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
@@ -616,7 +616,7 @@ private:
         uint32_t bind_if = adapter_monitor_.active_uplink_if_index();
         std::string err;
         std::string used_desc = eval.action_label;
-        net::UniqueSocket remote;
+        UniqueSocket remote;
 
         if (eval.action_type == ActionType::DIRECT) {
             remote = net::connect_tcp(target_host, target_port, bind_if, 8000, err);
@@ -758,7 +758,7 @@ private:
     }
 
     void handle_control_request(SOCKET raw_cs) {
-        net::UniqueSocket cs(raw_cs);
+        UniqueSocket cs(raw_cs);
         DWORD to = 5000;
         setsockopt(cs.get(), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
         std::string req;

@@ -133,7 +133,7 @@ public:
 
                 std::string fn_l = to_lower(info.friendly_name);
                 std::string desc_l = to_lower(info.description);
-                info.is_virus_tun = (fn_l.find("virus-tun") != std::string::npos || fn_l.find("virus") != std::string::npos && desc_l.find("wintun") != std::string::npos);
+                info.is_virus_tun = (fn_l.find("virus-tun") != std::string::npos || (fn_l.find("virus") != std::string::npos && desc_l.find("wintun") != std::string::npos));
                 info.is_virtual = info.is_virus_tun ||
                                   desc_l.find("wintun") != std::string::npos ||
                                   desc_l.find("virtual") != std::string::npos ||

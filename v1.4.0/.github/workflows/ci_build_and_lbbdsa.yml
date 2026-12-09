@@ -1,0 +1,121 @@
+name: VIRUS C++23 Windows Build & Live LBBDSA
+
+on:
+  push:
+    branches: ["Master"]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish Permanent GitHub Release v1.4.0"
+        required: false
+        default: "false"
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build_and_lbbdsa_windows:
+    name: Windows VM C++23 Build, Virtual Adapter & Video-First LBBDSA
+    runs-on: windows-latest
+    steps:
+      - name: Checkout VIRUS Repository
+        uses: actions/checkout@v7
+
+      - name: Verify C++23 MinGW-w64 Toolchain & Python Media Tools
+        shell: pwsh
+        run: |
+          g++ --version
+          windres --version
+          python -m pip install --quiet pillow imageio-ffmpeg
+
+      - name: Build VIRUS.exe (with UAC Manifest), Unit Tests & 107-Param Sing-box Matrix Tester
+        shell: pwsh
+        run: |
+          windres src/virus.rc -O coff -o virus_res.o
+          g++ -std=c++23 -O2 -Wall -Wextra -municode -DUNICODE -D_UNICODE src/main.cpp virus_res.o -o VIRUS.exe -mwindows -static -static-libgcc -static-libstdc++ -lws2_32 -liphlpapi -lpsapi -lcomctl32 -lcomdlg32 -lshell32 -lgdi32 -lgdiplus -luser32 -ladvapi32 -lwinhttp
+          strip VIRUS.exe
+          g++ -std=c++23 -O2 -Wall -Wextra tests/test_virus_core.cpp -o test_virus_core.exe -static -static-libgcc -static-libstdc++ -lws2_32 -liphlpapi -lpsapi -lwinhttp
+          .\test_virus_core.exe
+          g++ -std=c++23 -O2 -Wall -Wextra tests/test_singbox_params_matrix.cpp -o test_singbox_params_matrix.exe -static -static-libgcc -static-libstdc++ -lws2_32 -liphlpapi -lpsapi -lwinhttp
+
+      - name: Hydrate Official Sing-box v1.14.8 & Signed Wintun 0.14.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest -Uri "https://github.com/SagerNet/sing-box/releases/download/v1.14.8/sing-box-1.14.8-windows-amd64.zip" -OutFile "sing-box.zip"
+          Expand-Archive -Path "sing-box.zip" -DestinationPath "sb_ext" -Force
+          Copy-Item "sb_ext\sing-box-1.14.8-windows-amd64\sing-box.exe" -Destination "sing-box.exe" -Force
+          Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile "wintun.zip"
+          Expand-Archive -Path "wintun.zip" -DestinationPath "wt_ext" -Force
+          Copy-Item "wt_ext\wintun\bin\amd64\wintun.dll" -Destination "wintun.dll" -Force
+          Remove-Item -Recurse -Force "sing-box.zip","sb_ext","wintun.zip","wt_ext"
+          Get-Item VIRUS.exe, sing-box.exe, wintun.dll | Select-Object Name, Length
+
+      - name: Exhaustive Per-Parameter Sing-box v1.14.8 Verification Matrix (All 107 Parameters)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path lbbdsa_evidence | Out-Null
+          .\test_singbox_params_matrix.exe
+
+      - name: Execute Live Windows VM LBBDSA (Real-Domain DNS + Transparent TUN GreenDPI + GUI + Video)
+        shell: pwsh
+        run: |
+          python tests/lbbdsa_windows_harness.py
+
+      - name: Package Release Archives & SHA256SUMS
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/release_pkg | Out-Null
+          Copy-Item VIRUS.exe, sing-box.exe, wintun.dll, README.md, LICENSE, CHANGELOG.md dist/release_pkg/
+          Compress-Archive -Path dist/release_pkg/* -DestinationPath dist/VIRUS_v1_4_0_Win64.zip -Force
+          Compress-Archive -Path lbbdsa_evidence/* -DestinationPath dist/LBBDSA_Evidence_v1_4_0.zip -Force
+          Get-FileHash dist/VIRUS_v1_4_0_Win64.zip, dist/LBBDSA_Evidence_v1_4_0.zip -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)" } |
+            Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Get-Content dist/SHA256SUMS.txt
+
+      - name: Upload LBBDSA Evidence Artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: VIRUS-LBBDSA-Evidence-v1.4.0
+          path: |
+            lbbdsa_evidence/**
+            dist/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Publish Permanent GitHub Release (on tag v* or workflow_dispatch)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v1.4.0
+          name: "VIRUS v1.4.0 — Native Sing-box DNS Engine, Loopback Pinning & Full 107-Parameter Sing-box Config GUI"
+          generate_release_notes: false
+          body: |
+            ## Versatile Internet Router with User-system Stability (VIRUS) `v1.4.0`
+
+            Fixes the real-world Windows 11 internet-drop bug when `VIRUS-TUN` activates (via native `sing-box` DNS engine + `hijack-dns` + `virus-dpi` loopback binding + `find_process: true`) and adds a complete **107-parameter `Sing-box Config` GUI** with an interactive **`?` Help button beside every single parameter** — while remaining **100% user-space** with **zero custom WFP kernel drivers**.
+
+            ### Tracked Issues Resolved
+            - #22 — Native `sing-box` v1.14 DNS engine (`dns-primary` DoH + `dns-fallback` UDP) + `route.default_domain_resolver` + `protocol: dns -> hijack-dns` BEFORE `ip_is_private`, eliminating Windows TUN DNS blackholing (`172.19.0.2:53`).
+            - #23 — Pin `virus-dpi` (`127.0.0.1:10808`) with `inet4_bind_address: "127.0.0.1"` so `route.auto_detect_interface: true` never routes loopback dials onto physical Wi-Fi NICs, and explicitly enable `route.find_process: true`.
+            - #24 — Expose all 37 `sing-box` TUN virtual adapter parameters in the GUI with bidirectional `virus_settings.ini` persistence and per-parameter `?` documentation.
+            - #25 — Add dedicated 7-tab `Sing-box Full Configuration` dialog (`Log`, `TUN Adapter`, `DNS Engine`, `Route & Dial`, `NTP & Certs`, `Experimental`, `Live JSON & Check`) covering all **107 `sing-box` parameters** with a `?` button beside every single setting + live `sing-box.exe check -c` validation.
+            - #26 — Windows VM LBBDSA `v1.4.0` verifying real-domain DNS (`cloudflare.com`) + Transparent TUN -> GreenDPI routing with zero manual proxy IP:Port, exhaustive 107-parameter `sing-box.exe` matrix reports (`singbox_param_test_report.json` & `.md`), and 12 native GUI screenshots + MP4 walkthrough.
+          files: |
+            dist/VIRUS_v1_4_0_Win64.zip
+            dist/LBBDSA_Evidence_v1_4_0.zip
+            dist/SHA256SUMS.txt
+
+      - name: Publish LBBDSA CI Telemetry Summary
+        if: always()
+        shell: pwsh
+        run: |
+          "## VIRUS Windows VM CI & LBBDSA Summary" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          '- **Ref:** `${{ github.ref_name }}` | **Commit:** `${{ github.sha }}` | **Status:** `${{ job.status }}`' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append

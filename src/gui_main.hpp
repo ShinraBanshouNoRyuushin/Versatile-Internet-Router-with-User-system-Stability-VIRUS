@@ -407,7 +407,7 @@ private:
                 RECT sr = self->priv_slider_rect(rc.right);
                 if (mx >= sr.left && mx <= sr.right && my >= sr.top && my <= sr.bottom) {
                     int seg_w = (sr.right - sr.left) / 3;
-                    out_priv = std::clamp((mx - sr.left) / std::max(1, seg_w), 0, 2);
+                    out_priv = std::clamp<int>(static_cast<int>(mx - sr.left) / std::max(1, seg_w), 0, 2);
                 }
             }
         };

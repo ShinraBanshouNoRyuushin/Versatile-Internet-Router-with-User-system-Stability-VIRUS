@@ -700,7 +700,7 @@ def main():
         time.sleep(0.35)
         st_tray = ctrl_api("/api/status")
         ini_tray = open("virus_settings.ini", "r", encoding="utf-8", errors="ignore").read()
-        tray_ini_ok = ("close_to_tray=1" in ini_tray) and ("minimize_to_tray=1" in ini_tray)
+        tray_ini_ok = ("close_to_tray=true" in ini_tray) and ("minimize_to_tray=true" in ini_tray)
         # Test Close -> hides to tray instead of exiting
         user32.SendMessageW(hwnd_main, 0x0010, 0, 0)  # WM_CLOSE
         time.sleep(0.35)

@@ -1518,7 +1518,7 @@ private:
             CloseHandle(pi.hProcess);
             if (ec == 0) return;
         }
-        std::wstring wexe = sb_detail::utf8_to_wide(sb_exe);
+        std::wstring wexe = sb_detail::utf8_fs_path(sb_exe).wstring();
         std::wstring add_cmd = L"netsh advfirewall firewall add rule name=\"VIRUS Sing-box Core\" dir=in action=allow program=\"" + wexe + L"\" enable=yes profile=any";
         STARTUPINFOW si2{}; si2.cb = sizeof(si2); si2.dwFlags = STARTF_USESHOWWINDOW; si2.wShowWindow = SW_HIDE;
         PROCESS_INFORMATION pi2{};

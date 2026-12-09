@@ -34,7 +34,8 @@ struct AppSettings {
     std::string adapter_ipv4 = "172.19.0.1/30";
     std::string adapter_ipv6 = "";
     int adapter_mtu = 1420; // 1280..9000
-    std::string adapter_stack = "mixed"; // "mixed" | "system" | "gvisor"
+    std::string adapter_stack = "gvisor"; // "gvisor" | "mixed" | "system"
+    int settings_schema_version = 2;
     bool adapter_auto_route = true;
     bool adapter_strict_route = false;
     bool adapter_sniff = true;
@@ -89,7 +90,7 @@ struct AppSettings {
         sb_params["tun.address_ipv4"] = adapter_ipv4.empty() ? "172.19.0.1/30" : adapter_ipv4;
         sb_params["tun.address_ipv6"] = adapter_ipv6;
         sb_params["tun.mtu"] = std::to_string(std::clamp(adapter_mtu, 1280, 9000));
-        sb_params["tun.stack"] = adapter_stack.empty() ? "mixed" : adapter_stack;
+        sb_params["tun.stack"] = adapter_stack.empty() ? "gvisor" : adapter_stack;
         sb_params["tun.auto_route"] = adapter_auto_route ? "true" : "false";
         sb_params["tun.strict_route"] = adapter_strict_route ? "true" : "false";
         sb_params["tun.sniff"] = adapter_sniff ? "true" : "false";
@@ -138,7 +139,7 @@ inline std::string sanitize_stack(std::string s) {
     s = trim(s);
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (s == "mixed" || s == "system" || s == "gvisor") return s;
-    return "mixed";
+    return "gvisor";
 }
 
 inline std::string sanitize_privilege_level(std::string s) {
@@ -181,6 +182,7 @@ inline bool load_app_settings(const std::string& exe_dir, AppSettings& out) {
     bool had_sb_log_enabled = false;
     bool had_legacy_log_disabled = false;
     bool legacy_log_disabled_val = false;
+    int loaded_schema_ver = 1;
     while (std::getline(f, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         line = settings_detail::trim(line);
@@ -215,6 +217,7 @@ inline bool load_app_settings(const std::string& exe_dir, AppSettings& out) {
         else if (k == "direct_bypass") out.direct_bypass = settings_detail::parse_bool(v, false);
         else if (k == "always_on_top") out.always_on_top = settings_detail::parse_bool(v, false);
         else if (k == "privilege_level") out.privilege_level = settings_detail::sanitize_privilege_level(v);
+        else if (k == "settings_schema_version") loaded_schema_ver = std::max(1, settings_detail::parse_int(v, 1));
         else if (k == "active_right_tab") out.active_right_tab = std::clamp(settings_detail::parse_int(v, 0), 0, 1);
         else if (k == "win_x") out.win_x = settings_detail::parse_int(v, -1);
         else if (k == "win_y") out.win_y = settings_detail::parse_int(v, -1);
@@ -251,6 +254,14 @@ inline bool load_app_settings(const std::string& exe_dir, AppSettings& out) {
             out.sb_params["log.enabled"] = legacy_log_disabled_val ? "false" : "true";
         }
     }
+    // Auto-migrate v1.5.0 schema (mixed -> gvisor) to eliminate Windows 11 pre-match TCP SYN drops (#33)
+    if (loaded_schema_ver < 2) {
+        if (out.adapter_stack == "mixed") out.adapter_stack = "gvisor";
+        if (!out.sb_params.count("tun.stack") || out.sb_params["tun.stack"] == "mixed") {
+            out.sb_params["tun.stack"] = "gvisor";
+        }
+    }
+    out.settings_schema_version = 2;
     // Auto-migrate legacy 172.16.0.0/12 exclusion that overlapped VIRUS-TUN 172.19.0.1/30 (#27)
     if (out.adapter_exclude_cidrs.find("172.16.0.0/12") != std::string::npos) {
         out.adapter_exclude_cidrs = settings_detail::strip_legacy_overlapping_exclude(out.adapter_exclude_cidrs);
@@ -282,6 +293,7 @@ inline bool save_app_settings(const std::string& exe_dir, const AppSettings& s) 
           << "direct_bypass=" << (s.direct_bypass ? "true" : "false") << "\n"
           << "always_on_top=" << (s.always_on_top ? "true" : "false") << "\n"
           << "privilege_level=" << settings_detail::sanitize_privilege_level(s.privilege_level) << "\n"
+          << "settings_schema_version=" << s.settings_schema_version << "\n"
           << "active_right_tab=" << s.active_right_tab << "\n"
           << "win_x=" << s.win_x << "\n"
           << "win_y=" << s.win_y << "\n"

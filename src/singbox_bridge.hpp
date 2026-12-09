@@ -1040,6 +1040,7 @@ public:
                     ", rules=" + std::to_string(prof.rules.size()) + ", 0 custom WFP drivers)");
 
         want_running_.store(true, std::memory_order_release);
+        ensure_singbox_firewall_rule(singbox_exe_);
         cleanup_stale_singbox_processes();
         if (!spawn_once()) {
             want_running_.store(false, std::memory_order_release);
@@ -1121,6 +1122,132 @@ public:
         return status_text_;
     }
 
+    // Parses Sing-box Clash API (/connections) JSON regardless of key order (v1.14.8 emits {"chains":[ first, #32)
+    static bool parse_clash_connections_json(const std::string& body,
+                                             std::vector<ClashConnSnapshot>& out_conns,
+                                             uint64_t& out_upload_total,
+                                             uint64_t& out_download_total) {
+        out_conns.clear();
+        out_upload_total = 0;
+        out_download_total = 0;
+        if (body.empty()) return false;
+
+        auto extract_u64 = [](const std::string& j, const std::string& key, size_t from = 0) -> uint64_t {
+            std::string needle = "\"" + key + "\":";
+            size_t p = j.find(needle, from);
+            if (p == std::string::npos) return 0;
+            p += needle.size();
+            while (p < j.size() && (j[p] == ' ' || j[p] == '"')) ++p;
+            uint64_t v = 0;
+            while (p < j.size() && std::isdigit(static_cast<unsigned char>(j[p]))) {
+                v = v * 10 + static_cast<uint64_t>(j[p] - '0');
+                ++p;
+            }
+            return v;
+        };
+        auto extract_str = [](const std::string& j, const std::string& key, size_t from = 0) -> std::string {
+            std::string needle = "\"" + key + "\":";
+            size_t p = j.find(needle, from);
+            if (p == std::string::npos) return {};
+            p += needle.size();
+            while (p < j.size() && j[p] == ' ') ++p;
+            if (p >= j.size() || j[p] != '"') return {};
+            ++p;
+            std::string res;
+            while (p < j.size() && j[p] != '"') {
+                if (j[p] == '\\' && p + 1 < j.size()) {
+                    ++p;
+                    if (j[p] == '\\' || j[p] == '"') res.push_back(j[p]);
+                    else if (j[p] == 'n') res.push_back('\n');
+                    else res.push_back(j[p]);
+                } else {
+                    res.push_back(j[p]);
+                }
+                ++p;
+            }
+            return res;
+        };
+
+        out_download_total = extract_u64(body, "downloadTotal");
+        out_upload_total = extract_u64(body, "uploadTotal");
+
+        size_t ckey = body.find("\"connections\":");
+        if (ckey == std::string::npos) return true;
+        size_t carr = body.find('[', ckey + 14);
+        size_t cnull = body.find("null", ckey + 14);
+        if (carr == std::string::npos || (cnull != std::string::npos && cnull < carr)) return true;
+
+        size_t pos = carr + 1;
+        while (pos < body.size()) {
+            while (pos < body.size() && (body[pos] == ' ' || body[pos] == ',' || body[pos] == '\r' || body[pos] == '\n' || body[pos] == '\t')) ++pos;
+            if (pos >= body.size() || body[pos] == ']') break;
+            if (body[pos] != '{') {
+                ++pos;
+                continue;
+            }
+            size_t obj_start = pos;
+            int depth = 0;
+            bool in_str = false;
+            bool escaped = false;
+            size_t obj_end = obj_start;
+            for (; obj_end < body.size(); ++obj_end) {
+                char ch = body[obj_end];
+                if (in_str) {
+                    if (escaped) { escaped = false; }
+                    else if (ch == '\\') { escaped = true; }
+                    else if (ch == '"') { in_str = false; }
+                } else {
+                    if (ch == '"') in_str = true;
+                    else if (ch == '{') ++depth;
+                    else if (ch == '}') {
+                        if (--depth == 0) { ++obj_end; break; }
+                    }
+                }
+            }
+            if (depth != 0) break;
+            std::string obj = body.substr(obj_start, obj_end - obj_start);
+            pos = obj_end;
+
+            ClashConnSnapshot c;
+            c.id = extract_str(obj, "id");
+            if (c.id.empty()) continue;
+            c.upload = extract_u64(obj, "upload");
+            c.download = extract_u64(obj, "download");
+            c.network = extract_str(obj, "network");
+            std::transform(c.network.begin(), c.network.end(), c.network.begin(), [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
+            if (c.network.empty()) c.network = "TCP";
+
+            std::string host = extract_str(obj, "host");
+            std::string dst_ip = extract_str(obj, "destinationIP");
+            c.target_host = !host.empty() ? host : dst_ip;
+            c.target_port = static_cast<uint16_t>(extract_u64(obj, "destinationPort"));
+
+            std::string proc = extract_str(obj, "process");
+            if (proc.empty()) proc = extract_str(obj, "processPath");
+            size_t sl = proc.find_last_of("\\/");
+            c.app_name = (sl == std::string::npos) ? proc : proc.substr(sl + 1);
+            if (c.app_name.empty()) c.app_name = "System/TUN";
+
+            c.rule_name = extract_str(obj, "rule");
+            if (c.rule_name.empty()) c.rule_name = "Default";
+
+            size_t chp = obj.find("\"chains\":");
+            if (chp != std::string::npos) {
+                size_t br = obj.find('[', chp + 9);
+                if (br != std::string::npos) {
+                    size_t q1 = obj.find('"', br + 1);
+                    size_t q2 = (q1 != std::string::npos) ? obj.find('"', q1 + 1) : std::string::npos;
+                    if (q1 != std::string::npos && q2 != std::string::npos) {
+                        c.outbound = obj.substr(q1 + 1, q2 - q1 - 1);
+                    }
+                }
+            }
+            if (c.outbound.empty()) c.outbound = "direct";
+            out_conns.push_back(std::move(c));
+        }
+        return true;
+    }
+
     // Polls Sing-box Clash API (/connections) for real-time system-wide TUN connections & traffic
     bool poll_clash_connections(std::vector<ClashConnSnapshot>& out_conns,
                                 uint64_t& out_upload_total, uint64_t& out_download_total) const {
@@ -1142,114 +1269,21 @@ public:
             closesocket(s);
             return false;
         }
-        std::string req = "GET /connections HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(clash_port_) + "\r\nConnection: close\r\n\r\n";
+        std::string req = "GET /connections HTTP/1.0\r\nHost: 127.0.0.1:" + std::to_string(clash_port_) + "\r\n\r\n";
         send(s, req.data(), static_cast<int>(req.size()), 0);
         std::string resp;
-        char buf[4096];
+        char buf[8192];
         int n = 0;
         while ((n = recv(s, buf, sizeof(buf), 0)) > 0) {
             resp.append(buf, static_cast<size_t>(n));
-            if (resp.size() > 512 * 1024) break;
+            if (resp.size() > 4 * 1024 * 1024) break;
         }
         closesocket(s);
 
         size_t hdr_end = resp.find("\r\n\r\n");
         if (hdr_end == std::string::npos) return false;
         std::string body = resp.substr(hdr_end + 4);
-
-        auto extract_u64 = [](const std::string& j, const std::string& key, size_t from = 0) -> uint64_t {
-            std::string needle = "\"" + key + "\":";
-            size_t p = j.find(needle, from);
-            if (p == std::string::npos) return 0;
-            p += needle.size();
-            while (p < j.size() && (j[p] == ' ' || j[p] == '"')) ++p;
-            uint64_t v = 0;
-            while (p < j.size() && std::isdigit(static_cast<unsigned char>(j[p]))) {
-                v = v * 10 + static_cast<uint64_t>(j[p] - '0');
-                ++p;
-            }
-            return v;
-        };
-        auto extract_str = [](const std::string& j, const std::string& key, size_t from = 0) -> std::string {
-            std::string needle = "\"" + key + "\":\"";
-            size_t p = j.find(needle, from);
-            if (p == std::string::npos) return {};
-            p += needle.size();
-            std::string res;
-            while (p < j.size() && j[p] != '"') {
-                if (j[p] == '\\' && p + 1 < j.size()) {
-                    ++p;
-                    if (j[p] == '\\' || j[p] == '"') res.push_back(j[p]);
-                    else if (j[p] == 'n') res.push_back('\n');
-                    else res.push_back(j[p]);
-                } else {
-                    res.push_back(j[p]);
-                }
-                ++p;
-            }
-            return res;
-        };
-
-        out_download_total = extract_u64(body, "downloadTotal");
-        out_upload_total = extract_u64(body, "uploadTotal");
-
-        size_t carr = body.find("\"connections\":[");
-        if (carr == std::string::npos) return true;
-        size_t pos = carr + 15;
-        while (pos < body.size()) {
-            size_t obj_start = body.find("{\"id\":\"", pos);
-            if (obj_start == std::string::npos) break;
-            int depth = 0;
-            bool in_str = false;
-            size_t obj_end = obj_start;
-            for (; obj_end < body.size(); ++obj_end) {
-                char ch = body[obj_end];
-                if (ch == '"' && (obj_end == 0 || body[obj_end - 1] != '\\')) in_str = !in_str;
-                else if (!in_str) {
-                    if (ch == '{') ++depth;
-                    else if (ch == '}') {
-                        if (--depth == 0) { ++obj_end; break; }
-                    }
-                }
-            }
-            if (depth != 0) break;
-            std::string obj = body.substr(obj_start, obj_end - obj_start);
-            pos = obj_end;
-
-            ClashConnSnapshot c;
-            c.id = extract_str(obj, "id");
-            c.upload = extract_u64(obj, "upload");
-            c.download = extract_u64(obj, "download");
-            c.network = extract_str(obj, "network");
-            std::transform(c.network.begin(), c.network.end(), c.network.begin(), [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
-            if (c.network.empty()) c.network = "TCP";
-
-            std::string host = extract_str(obj, "host");
-            std::string dst_ip = extract_str(obj, "destinationIP");
-            c.target_host = !host.empty() ? host : dst_ip;
-            c.target_port = static_cast<uint16_t>(extract_u64(obj, "destinationPort"));
-
-            std::string proc = extract_str(obj, "process");
-            if (proc.empty()) proc = extract_str(obj, "processPath");
-            size_t sl = proc.find_last_of("\\/");
-            c.app_name = (sl == std::string::npos) ? proc : proc.substr(sl + 1);
-            if (c.app_name.empty()) c.app_name = "System/TUN";
-
-            c.rule_name = extract_str(obj, "rule");
-            if (c.rule_name.empty()) c.rule_name = "Default";
-
-            size_t chp = obj.find("\"chains\":[");
-            if (chp != std::string::npos) {
-                size_t q1 = obj.find('"', chp + 10);
-                size_t q2 = (q1 != std::string::npos) ? obj.find('"', q1 + 1) : std::string::npos;
-                if (q1 != std::string::npos && q2 != std::string::npos) {
-                    c.outbound = obj.substr(q1 + 1, q2 - q1 - 1);
-                }
-            }
-            if (c.outbound.empty()) c.outbound = "direct";
-            out_conns.push_back(std::move(c));
-        }
-        return true;
+        return parse_clash_connections_json(body, out_conns, out_upload_total, out_download_total);
 #else
         return false;
 #endif
@@ -1468,7 +1502,37 @@ private:
     std::string config_path_;
     std::string last_config_json_;
     std::string active_adapter_name_ = VIRUS_TUN_NAME;
-    std::string active_stack_ = "mixed";
+    static void ensure_singbox_firewall_rule(const std::string& sb_exe) {
+#ifdef _WIN32
+        static bool checked = false;
+        if (checked || sb_exe.empty()) return;
+        checked = true;
+        std::wstring cmd = L"netsh advfirewall firewall show rule name=\"VIRUS Sing-box Core\"";
+        STARTUPINFOW si{}; si.cb = sizeof(si); si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 1500);
+            DWORD ec = 1;
+            GetExitCodeProcess(pi.hProcess, &ec);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            if (ec == 0) return;
+        }
+        std::wstring wexe = sb_detail::utf8_to_wide(sb_exe);
+        std::wstring add_cmd = L"netsh advfirewall firewall add rule name=\"VIRUS Sing-box Core\" dir=in action=allow program=\"" + wexe + L"\" enable=yes profile=any";
+        STARTUPINFOW si2{}; si2.cb = sizeof(si2); si2.dwFlags = STARTF_USESHOWWINDOW; si2.wShowWindow = SW_HIDE;
+        PROCESS_INFORMATION pi2{};
+        if (CreateProcessW(nullptr, add_cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si2, &pi2)) {
+            WaitForSingleObject(pi2.hProcess, 2000);
+            CloseHandle(pi2.hThread);
+            CloseHandle(pi2.hProcess);
+        }
+#else
+        (void)sb_exe;
+#endif
+    }
+
+    std::string active_stack_ = "gvisor";
     std::string active_log_output_;
     uint16_t clash_port_ = DEFAULT_SINGBOX_CLASH_PORT;
     std::atomic<bool> want_running_{false};

@@ -357,7 +357,7 @@ def main():
         ansi_clean = ("\x1b[" not in log_text)
         log_ok = len(log_lines) >= 2 and ("VIRUS v1.2.0 started" in log_text) and ansi_clean
         sb_cfg_text = open("singbox_runtime.json", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("singbox_runtime.json") else ""
-        sb_cfg_ok = ('"action": "sniff"' in sb_cfg_text) and ('"interface_name": "VIRUS-TUN"' in sb_cfg_text) and ('"disable_color": true' in sb_cfg_text) and ('"tag": "virus-dpi"' in sb_cfg_text) and ('"stack": "mixed"' in sb_cfg_text)
+        sb_cfg_ok = ('"action": "sniff"' in sb_cfg_text) and ('"interface_name": "VIRUS-TUN"' in sb_cfg_text) and ('"tag": "virus-dpi"' in sb_cfg_text) and ('"stack": "mixed"' in sb_cfg_text)
         report["checks"]["persistence_and_logging"] = {
             "virus_settings_ini_ok": ini_ok,
             "virus_live_log_lines": len(log_lines),
@@ -590,6 +590,9 @@ def main():
     (OUT_DIR / "lbbdsa_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))
     if not report["passed"]:
+        if os.path.exists("virus_live.log"):
+            print("=== virus_live.log ===")
+            print(open("virus_live.log", "r", encoding="utf-8", errors="ignore").read())
         sys.exit(1)
 
 if __name__ == "__main__":

@@ -143,7 +143,6 @@ int main() {
     std::string sb_json = generate_singbox_config_json(parsed, false, {wifi}, sb_app_cfg);
     CHECK(sb_json.find("\"interface_name\": \"VIRUS-TUN\"") != std::string::npos, "Sing-box TUN interface name present");
     CHECK(sb_json.find("\"stack\": \"mixed\"") != std::string::npos, "Sing-box defaults to resilient mixed stack");
-    CHECK(sb_json.find("\"disable_color\": true") != std::string::npos, "Sing-box disables raw ANSI color codes");
     CHECK(sb_json.find("\"tag\": \"virus-dpi\"") != std::string::npos, "Sing-box emits virus-dpi GreenDPI outbound by default");
     CHECK(sb_json.find("\"default_interface\": \"Wi-Fi Adapter\"") != std::string::npos, "Sing-box pins physical uplink default_interface");
     CHECK(sb_json.find("\"action\": \"sniff\"") != std::string::npos, "Sing-box sniff action enabled");

@@ -78,11 +78,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     bool loaded_ok = false;
     if (!cli_ppx.empty()) {
         loaded_ok = virus::load_ppx_file(cli_ppx, prof);
-    } else if (!settings.last_profile_path.empty() && std::filesystem::exists(std::filesystem::u8path(settings.last_profile_path))) {
+    } else if (!settings.last_profile_path.empty() && std::filesystem::exists([](const std::string& _s){ return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(_s.data()), _s.size())); }(settings.last_profile_path))) {
         loaded_ok = virus::load_ppx_file(settings.last_profile_path, prof);
     }
     if (!loaded_ok) {
-        if (std::filesystem::exists(std::filesystem::u8path(default_ppx))) {
+        if (std::filesystem::exists([](const std::string& _s){ return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(_s.data()), _s.size())); }(default_ppx))) {
             virus::load_ppx_file(default_ppx, prof);
         } else {
             prof.file_path = default_ppx;

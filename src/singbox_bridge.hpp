@@ -161,6 +161,10 @@ inline bool wildcard_ip_to_cidr(const std::string& tok, std::string& cidr_out) {
     return true;
 }
 
+inline std::filesystem::path utf8_fs_path(const std::string& s) {
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+}
+
 } // namespace sb_detail
 
 // Compiles a ProxifierProfile (.ppx) + AppSettings (Adapter & DPI) directly into a sing-box v1.14.8 native JSON config:
@@ -191,8 +195,7 @@ inline std::string generate_singbox_config_json(const ProxifierProfile& prof,
     os << "{\n"
        << "  \"log\": {\n"
        << "    \"level\": \"warn\",\n"
-       << "    \"timestamp\": true,\n"
-       << "    \"disable_color\": true\n"
+       << "    \"timestamp\": true\n"
        << "  },\n"
        << "  \"inbounds\": [\n"
        << "    {\n"
@@ -514,7 +517,7 @@ public:
         clash_port_ = prof.options.singbox_clash_port;
         active_adapter_name_ = settings.effective_adapter_name();
         active_stack_ = settings_detail::sanitize_stack(settings.adapter_stack);
-        config_path_ = (std::filesystem::u8path(exe_dir) / "singbox_runtime.json").string();
+        config_path_ = (sb_detail::utf8_fs_path(exe_dir) / "singbox_runtime.json").string();
 
         if (!prof.options.tun_enabled || !settings.adapter_enabled) {
             set_status("TUN Disabled (Mixed Proxy + DPI Active)");
@@ -767,7 +770,7 @@ private:
     bool write_config(const ProxifierProfile& prof, bool direct_bypass, const std::vector<AdapterInfo>& adapters,
                       const AppSettings& settings) {
         std::string js = generate_singbox_config_json(prof, direct_bypass, adapters, settings);
-        std::ofstream f(std::filesystem::u8path(config_path_), std::ios::binary | std::ios::trunc);
+        std::ofstream f(sb_detail::utf8_fs_path(config_path_), std::ios::binary | std::ios::trunc);
         if (!f) return false;
         f.write(js.data(), static_cast<std::streamsize>(js.size()));
         if (!f.good()) return false;

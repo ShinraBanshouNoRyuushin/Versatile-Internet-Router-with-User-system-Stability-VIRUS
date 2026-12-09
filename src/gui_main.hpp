@@ -38,6 +38,7 @@ enum CmdId : int {
     IDM_PROF_LOOP = 1106,
     IDM_PROF_FAILOVER = 1107,
     IDM_PROF_ADAPTER_DPI = 1108,
+    IDM_PROF_SINGBOX_CFG = 1109,
 
     IDM_LOG_ERR = 1201,
     IDM_LOG_NORMAL = 1202,
@@ -159,6 +160,7 @@ private:
         AppendMenuW(m_prof, MF_STRING, IDM_PROF_PROXIES, L"&Proxy Servers...");
         AppendMenuW(m_prof, MF_STRING, IDM_PROF_RULES, L"Proxification &Rules...");
         AppendMenuW(m_prof, MF_STRING, IDM_PROF_ADAPTER_DPI, L"&Adapter && DPI Settings...");
+        AppendMenuW(m_prof, MF_STRING, IDM_PROF_SINGBOX_CFG, L"&Sing-box Full Configuration (All Options)...");
         AppendMenuW(m_prof, MF_STRING, IDM_PROF_DNS, L"&Name Resolution...");
         AppendMenuW(m_prof, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m_prof, MF_STRING, IDM_PROF_BYPASS, L"Direct &Bypass Mode (Instant Zero-Restart)");
@@ -350,13 +352,14 @@ private:
             {IDM_PROF_PROXIES,     L"Proxy Servers", 8, 100},
             {IDM_PROF_RULES,       L"Rules",         114, 62},
             {IDM_PROF_ADAPTER_DPI, dpi_on ? L"Adapter / DPI: ON" : L"Adapter / DPI", 182, 120},
-            {IDM_PROF_DNS,         L"Name Res.",     308, 80},
-            {IDM_FILE_LOAD,        L"Load .ppx",     394, 76},
-            {IDM_FILE_SAVE_AS,     L"Save .ppx",     476, 76},
-            {IDM_PROF_BYPASS,      byp ? L"Mode: BYPASS" : L"Mode: ACTIVE", 558, 112},
-            {IDM_VIEW_ADAPTERS,    L"Adapters",      676, 76},
-            {IDM_HELP_STABILITY,   L"Stability",     758, 76},
-            {IDM_LOG_CLEAR,        L"Clear Log",     840, 76},
+            {IDM_PROF_SINGBOX_CFG, L"Sing-box Config", 308, 108},
+            {IDM_PROF_DNS,         L"Name Res.",     422, 76},
+            {IDM_FILE_LOAD,        L"Load .ppx",     504, 74},
+            {IDM_FILE_SAVE_AS,     L"Save .ppx",     584, 74},
+            {IDM_PROF_BYPASS,      byp ? L"Mode: BYPASS" : L"Mode: ACTIVE", 664, 108},
+            {IDM_VIEW_ADAPTERS,    L"Adapters",      778, 74},
+            {IDM_HELP_STABILITY,   L"Stability",     858, 74},
+            {IDM_LOG_CLEAR,        L"Clear Log",     938, 74},
         };
     }
 
@@ -390,6 +393,7 @@ private:
                 Gdiplus::RectF r(static_cast<Gdiplus::REAL>(b.x), 4.0f, static_cast<Gdiplus::REAL>(b.w), 28.0f);
                 bool is_mode = (b.cmd == IDM_PROF_BYPASS);
                 bool is_dpi = (b.cmd == IDM_PROF_ADAPTER_DPI);
+                bool is_sb = (b.cmd == IDM_PROF_SINGBOX_CFG);
                 Gdiplus::Color fill = Gdiplus::Color(255, 255, 255, 255);
                 Gdiplus::Color border = Gdiplus::Color(255, 180, 192, 210);
                 Gdiplus::Color text_c = Gdiplus::Color(255, 28, 36, 48);
@@ -397,6 +401,10 @@ private:
                     fill = Gdiplus::Color(255, 228, 244, 252);
                     border = Gdiplus::Color(255, 36, 132, 196);
                     text_c = Gdiplus::Color(255, 12, 78, 130);
+                } else if (is_sb) {
+                    fill = Gdiplus::Color(255, 236, 234, 254);
+                    border = Gdiplus::Color(255, 98, 76, 210);
+                    text_c = Gdiplus::Color(255, 58, 36, 152);
                 } else if (is_mode) {
                     if (self->engine_.is_direct_bypass()) {
                         fill = Gdiplus::Color(255, 255, 243, 205);
@@ -900,6 +908,16 @@ private:
                 }
                 if (id == IDM_PROF_ADAPTER_DPI) {
                     if (show_adapter_dpi_settings_dialog(hwnd_, settings_)) {
+                        engine_.apply_app_settings(settings_, true);
+                        persist_settings();
+                        sync_menu_checks();
+                        refresh_ui();
+                    }
+                    return 0;
+                }
+                if (id == IDM_PROF_SINGBOX_CFG) {
+                    auto prof = engine_.get_profile();
+                    if (show_singbox_config_dialog(hwnd_, settings_, prof, engine_.adapters().snapshot(), engine_.exe_dir())) {
                         engine_.apply_app_settings(settings_, true);
                         persist_settings();
                         sync_menu_checks();

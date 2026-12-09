@@ -1,10 +1,12 @@
 #pragma once
 #include "dpi_engine.hpp"
+#include "singbox_params.hpp"
 #include "version.hpp"
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 
@@ -49,6 +51,9 @@ struct AppSettings {
     std::string doh_primary = "https://1.1.1.1/dns-query";
     std::string doh_fallback = "https://8.8.8.8/dns-query";
 
+    // --- Full Sing-box Configuration Parameters (All 97+ parameters across Log/TUN/DNS/Route/Dial/NTP/Cert/Experimental) ---
+    std::map<std::string, std::string> sb_params;
+
     DpiConfig to_dpi_config() const {
         DpiConfig d;
         d.enabled = dpi_enabled;
@@ -60,7 +65,49 @@ struct AppSettings {
     }
 
     std::string effective_adapter_name() const {
+        auto it = sb_params.find("tun.interface_name");
+        if (it != sb_params.end() && !it->second.empty()) return it->second;
         return adapter_name.empty() ? std::string(VIRUS_TUN_NAME) : adapter_name;
+    }
+
+    std::string get_sb(const std::string& key) const {
+        return sb_param_get(sb_params, key);
+    }
+
+    bool get_sb_bool(const std::string& key) const {
+        return sb_param_bool(sb_params, key);
+    }
+
+    int get_sb_int(const std::string& key, int fallback = 0) const {
+        return sb_param_int(sb_params, key, fallback);
+    }
+
+    // Keep legacy [Adapter] fields and [Singbox] tun.* parameters 100% synchronized
+    void sync_adapter_to_sb_params() {
+        sb_params["tun.interface_name"] = adapter_name.empty() ? std::string(VIRUS_TUN_NAME) : adapter_name;
+        sb_params["tun.address_ipv4"] = adapter_ipv4.empty() ? "172.19.0.1/30" : adapter_ipv4;
+        sb_params["tun.address_ipv6"] = adapter_ipv6;
+        sb_params["tun.mtu"] = std::to_string(std::clamp(adapter_mtu, 1280, 9000));
+        sb_params["tun.stack"] = adapter_stack.empty() ? "mixed" : adapter_stack;
+        sb_params["tun.auto_route"] = adapter_auto_route ? "true" : "false";
+        sb_params["tun.strict_route"] = adapter_strict_route ? "true" : "false";
+        sb_params["tun.sniff"] = adapter_sniff ? "true" : "false";
+        sb_params["tun.route_exclude_address"] = adapter_exclude_cidrs;
+    }
+
+    void sync_sb_params_to_adapter() {
+        std::string n = get_sb("tun.interface_name");
+        if (!n.empty()) adapter_name = n;
+        std::string v4 = get_sb("tun.address_ipv4");
+        if (!v4.empty()) adapter_ipv4 = v4;
+        adapter_ipv6 = get_sb("tun.address_ipv6");
+        adapter_mtu = std::clamp(get_sb_int("tun.mtu", 1420), 1280, 9000);
+        std::string st = get_sb("tun.stack");
+        if (st == "mixed" || st == "system" || st == "gvisor") adapter_stack = st;
+        adapter_auto_route = get_sb_bool("tun.auto_route");
+        adapter_strict_route = get_sb_bool("tun.strict_route");
+        adapter_sniff = get_sb_bool("tun.sniff");
+        adapter_exclude_cidrs = get_sb("tun.route_exclude_address");
     }
 };
 
@@ -103,14 +150,27 @@ inline bool load_app_settings(const std::string& exe_dir, AppSettings& out) {
     std::ifstream f(get_settings_path(exe_dir), std::ios::binary);
     if (!f) return false;
     std::string line;
+    bool had_sb_section = false;
     while (std::getline(f, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         line = settings_detail::trim(line);
-        if (line.empty() || line[0] == '#' || line[0] == ';' || line[0] == '[') continue;
+        if (line.empty() || line[0] == '#' || line[0] == ';') continue;
+        if (line[0] == '[') {
+            if (line == "[Singbox]") had_sb_section = true;
+            continue;
+        }
         size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
         std::string k = settings_detail::trim(line.substr(0, eq));
         std::string v = settings_detail::trim(line.substr(eq + 1));
+        if (k.rfind("sb_", 0) == 0) {
+            std::string sbk = k.substr(3);
+            if (find_singbox_param(sbk)) {
+                out.sb_params[sbk] = v;
+                had_sb_section = true;
+            }
+            continue;
+        }
         if (k == "last_profile_path") out.last_profile_path = v;
         else if (k == "output_level") out.output_level = std::clamp(settings_detail::parse_int(v, 1), 0, 3);
         else if (k == "log_to_file") out.log_to_file = settings_detail::parse_bool(v, true);
@@ -143,6 +203,11 @@ inline bool load_app_settings(const std::string& exe_dir, AppSettings& out) {
         else if (k == "doh_enabled") out.doh_enabled = settings_detail::parse_bool(v, true);
         else if (k == "doh_primary" && !v.empty()) out.doh_primary = v;
         else if (k == "doh_fallback" && !v.empty()) out.doh_fallback = v;
+    }
+    if (!had_sb_section) {
+        out.sync_adapter_to_sb_params();
+    } else {
+        out.sync_sb_params_to_adapter();
     }
     return true;
 }
@@ -186,7 +251,24 @@ inline bool save_app_settings(const std::string& exe_dir, const AppSettings& s) 
           << "dpi_fragment_delay_ms=" << s.dpi_fragment_delay_ms << "\n"
           << "doh_enabled=" << (s.doh_enabled ? "true" : "false") << "\n"
           << "doh_primary=" << s.doh_primary << "\n"
-          << "doh_fallback=" << s.doh_fallback << "\n";
+          << "doh_fallback=" << s.doh_fallback << "\n\n"
+          << "[Singbox]\n";
+        AppSettings eff = s;
+        auto fill_if_absent = [&](const char* k, const std::string& v) {
+            if (eff.sb_params.find(k) == eff.sb_params.end()) eff.sb_params[k] = v;
+        };
+        fill_if_absent("tun.interface_name", eff.effective_adapter_name());
+        fill_if_absent("tun.address_ipv4", eff.adapter_ipv4);
+        fill_if_absent("tun.address_ipv6", eff.adapter_ipv6);
+        fill_if_absent("tun.mtu", std::to_string(eff.adapter_mtu));
+        fill_if_absent("tun.stack", eff.adapter_stack);
+        fill_if_absent("tun.auto_route", eff.adapter_auto_route ? "true" : "false");
+        fill_if_absent("tun.strict_route", eff.adapter_strict_route ? "true" : "false");
+        fill_if_absent("tun.sniff", eff.adapter_sniff ? "true" : "false");
+        fill_if_absent("tun.route_exclude_address", eff.adapter_exclude_cidrs);
+        for (const auto& m : all_singbox_params()) {
+            f << "sb_" << m.key << "=" << eff.get_sb(m.key) << "\n";
+        }
         if (!f.good()) return false;
     }
     std::error_code ec;

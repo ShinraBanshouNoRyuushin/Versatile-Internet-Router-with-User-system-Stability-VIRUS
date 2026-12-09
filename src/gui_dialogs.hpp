@@ -1,6 +1,7 @@
 #pragma once
 #include "ppx_config.hpp"
 #include "app_settings.hpp"
+#include "singbox_bridge.hpp"
 #include "proxy_client.hpp"
 #include "router_engine.hpp"
 #include "stability_guard.hpp"
@@ -975,6 +976,440 @@ inline bool show_adapter_dpi_settings_dialog(HWND parent, AppSettings& settings)
     run_modal_loop(dlg, parent, st.done);
     DeleteObject(st.font);
     DeleteObject(st.font_b);
+    if (st.ok) {
+        st.working.sync_adapter_to_sb_params();
+        settings = std::move(st.working);
+        return true;
+    }
+    return false;
+}
+
+
+// =========================================================================
+// 7. Full Sing-box Configuration Dialog (All 107 Parameters + Per-Param '?' Help + Live JSON Check)
+// =========================================================================
+inline bool show_singbox_config_dialog(HWND parent, AppSettings& settings,
+                                       const ProxifierProfile& prof,
+                                       const std::vector<AdapterInfo>& adapters,
+                                       const std::string& exe_dir,
+                                       int initial_tab = 0) {
+    struct RowCtrl {
+        size_t param_idx = 0;
+        HWND lbl = nullptr;
+        HWND input = nullptr;
+        HWND btn_help = nullptr;
+        int base_y = 0;
+    };
+
+    struct State {
+        AppSettings working;
+        const ProxifierProfile* prof = nullptr;
+        const std::vector<AdapterInfo>* adapters = nullptr;
+        std::string exe_dir;
+        HFONT font = nullptr;
+        HFONT font_b = nullptr;
+        HFONT font_mono = nullptr;
+        HWND dlg = nullptr;
+        HWND tab = nullptr;
+        HWND scroll_pane = nullptr;
+        HWND ed_json = nullptr;
+        HWND btn_refresh = nullptr;
+        HWND btn_check = nullptr;
+        HWND lbl_check = nullptr;
+        int cur_tab = 0;
+        int scroll_y = 0;
+        int content_h = 0;
+        std::vector<RowCtrl> rows;
+        bool ok = false;
+        bool done = false;
+
+        std::string read_row_value(const RowCtrl& rc) const {
+            const auto& m = all_singbox_params()[rc.param_idx];
+            if (m.ctrl == SbCtrlType::BOOL) {
+                return (SendMessageW(rc.input, BM_GETCHECK, 0, 0) == BST_CHECKED) ? "true" : "false";
+            } else if (m.ctrl == SbCtrlType::COMBO) {
+                int sel = static_cast<int>(SendMessageW(rc.input, CB_GETCURSEL, 0, 0));
+                if (sel < 0) return m.default_val;
+                int len = static_cast<int>(SendMessageW(rc.input, CB_GETLBTEXTLEN, sel, 0));
+                if (len <= 0) return {};
+                std::wstring w(static_cast<size_t>(len) + 1, L'\0');
+                SendMessageW(rc.input, CB_GETLBTEXT, sel, reinterpret_cast<LPARAM>(w.data()));
+                w.resize(static_cast<size_t>(len));
+                std::string s = wide_to_utf8(w);
+                return (s == "(empty)") ? std::string{} : s;
+            }
+            return get_window_text_utf8(rc.input);
+        }
+
+        void save_current_tab_values() {
+            for (const auto& rc : rows) {
+                const auto& m = all_singbox_params()[rc.param_idx];
+                working.sb_params[m.key] = read_row_value(rc);
+            }
+            working.sync_sb_params_to_adapter();
+        }
+
+        void clear_rows() {
+            for (auto& rc : rows) {
+                if (rc.lbl) DestroyWindow(rc.lbl);
+                if (rc.input) DestroyWindow(rc.input);
+                if (rc.btn_help) DestroyWindow(rc.btn_help);
+            }
+            rows.clear();
+            scroll_y = 0;
+            content_h = 0;
+        }
+
+        void reposition_scroll() {
+            if (!scroll_pane) return;
+            RECT pr{};
+            GetClientRect(scroll_pane, &pr);
+            int view_h = std::max(100, static_cast<int>(pr.bottom - pr.top));
+            int max_scroll = std::max(0, content_h - view_h);
+            scroll_y = std::clamp(scroll_y, 0, max_scroll);
+
+            SCROLLINFO si{sizeof(si)};
+            si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+            si.nMin = 0;
+            si.nMax = std::max(0, content_h - 1);
+            si.nPage = static_cast<UINT>(view_h);
+            si.nPos = scroll_y;
+            SetScrollInfo(scroll_pane, SB_VERT, &si, TRUE);
+
+            HDWP hdwp = BeginDeferWindowPos(static_cast<int>(rows.size() * 3));
+            for (const auto& rc : rows) {
+                int y = rc.base_y - scroll_y;
+                if (hdwp) {
+                    if (rc.lbl) hdwp = DeferWindowPos(hdwp, rc.lbl, nullptr, 14, y + 4, 226, 20, SWP_NOZORDER | SWP_NOSIZE);
+                    if (rc.input) {
+                        const auto& m = all_singbox_params()[rc.param_idx];
+                        int iy = (m.ctrl == SbCtrlType::BOOL) ? (y + 3) : (y + 1);
+                        hdwp = DeferWindowPos(hdwp, rc.input, nullptr, 246, iy, 0, 0, SWP_NOZORDER | SWP_NOSIZE);
+                    }
+                    if (rc.btn_help) hdwp = DeferWindowPos(hdwp, rc.btn_help, nullptr, 766, y + 1, 0, 0, SWP_NOZORDER | SWP_NOSIZE);
+                }
+            }
+            if (hdwp) EndDeferWindowPos(hdwp);
+            InvalidateRect(scroll_pane, nullptr, TRUE);
+        }
+
+        void refresh_json_preview() {
+            save_current_tab_values();
+            std::string js = generate_singbox_config_json(*prof, working.direct_bypass, *adapters, working);
+            std::string crlf;
+            crlf.reserve(js.size() + 256);
+            for (char c : js) {
+                if (c == '\n') crlf += "\r\n";
+                else crlf.push_back(c);
+            }
+            SetWindowTextW(ed_json, utf8_to_wide(crlf).c_str());
+        }
+
+        void populate_tab(int t) {
+            cur_tab = t;
+            clear_rows();
+            bool is_json = (t == 6);
+            ShowWindow(scroll_pane, is_json ? SW_HIDE : SW_SHOW);
+            ShowWindow(ed_json, is_json ? SW_SHOW : SW_HIDE);
+            ShowWindow(btn_refresh, is_json ? SW_SHOW : SW_HIDE);
+            ShowWindow(btn_check, is_json ? SW_SHOW : SW_HIDE);
+            ShowWindow(lbl_check, is_json ? SW_SHOW : SW_HIDE);
+
+            if (is_json) {
+                refresh_json_preview();
+                return;
+            }
+
+            HINSTANCE hi = GetModuleHandleW(nullptr);
+            const auto& params = all_singbox_params();
+            int y = 12;
+            for (size_t i = 0; i < params.size(); ++i) {
+                const auto& m = params[i];
+                if (m.tab != t) continue;
+
+                RowCtrl rc;
+                rc.param_idx = i;
+                rc.base_y = y;
+
+                std::wstring wlbl = utf8_to_wide(std::string(m.label) + ":");
+                rc.lbl = CreateWindowExW(0, L"STATIC", wlbl.c_str(),
+                                         WS_CHILD | WS_VISIBLE | SS_LEFT,
+                                         14, y + 4, 226, 20, scroll_pane, nullptr, hi, nullptr);
+                SendMessageW(rc.lbl, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+
+                std::string cur_val = working.get_sb(m.key);
+                if (m.ctrl == SbCtrlType::BOOL) {
+                    std::wstring wchk = utf8_to_wide(std::string("Enabled   (") + m.json_path + ")");
+                    rc.input = CreateWindowExW(0, L"BUTTON", wchk.c_str(),
+                                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                                               246, y + 3, 510, 20, scroll_pane,
+                                               reinterpret_cast<HMENU>(static_cast<intptr_t>(9000 + i)), hi, nullptr);
+                    SendMessageW(rc.input, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+                    bool bv = (cur_val == "true" || cur_val == "1");
+                    SendMessageW(rc.input, BM_SETCHECK, bv ? BST_CHECKED : BST_UNCHECKED, 0);
+                } else if (m.ctrl == SbCtrlType::COMBO) {
+                    rc.input = CreateWindowExW(0, L"COMBOBOX", L"",
+                                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+                                               246, y + 1, 510, 160, scroll_pane,
+                                               reinterpret_cast<HMENU>(static_cast<intptr_t>(9000 + i)), hi, nullptr);
+                    SendMessageW(rc.input, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+                    std::string opts = m.options;
+                    size_t start = 0;
+                    int idx = 0, sel_idx = 0;
+                    while (true) {
+                        size_t bar = opts.find('|', start);
+                        std::string tok = (bar == std::string::npos) ? opts.substr(start) : opts.substr(start, bar - start);
+                        std::wstring wtok = utf8_to_wide(tok.empty() ? "(empty)" : tok);
+                        SendMessageW(rc.input, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wtok.c_str()));
+                        if (tok == cur_val) sel_idx = idx;
+                        ++idx;
+                        if (bar == std::string::npos) break;
+                        start = bar + 1;
+                    }
+                    SendMessageW(rc.input, CB_SETCURSEL, sel_idx, 0);
+                } else {
+                    DWORD estyle = WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL;
+                    if (m.ctrl == SbCtrlType::INT) estyle |= ES_NUMBER;
+                    rc.input = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", utf8_to_wide(cur_val).c_str(),
+                                               estyle, 246, y + 1, 510, 23, scroll_pane,
+                                               reinterpret_cast<HMENU>(static_cast<intptr_t>(9000 + i)), hi, nullptr);
+                    SendMessageW(rc.input, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+                }
+
+                rc.btn_help = CreateWindowExW(0, L"BUTTON", L"?",
+                                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                              766, y + 1, 30, 23, scroll_pane,
+                                              reinterpret_cast<HMENU>(static_cast<intptr_t>(8000 + i)), hi, nullptr);
+                SendMessageW(rc.btn_help, WM_SETFONT, reinterpret_cast<WPARAM>(font_b), TRUE);
+
+                rows.push_back(rc);
+                y += 33;
+            }
+            content_h = y + 14;
+            reposition_scroll();
+        }
+    };
+
+    State st;
+    st.working = settings;
+    st.working.sync_adapter_to_sb_params();
+    st.prof = &prof;
+    st.adapters = &adapters;
+    st.exe_dir = exe_dir;
+    st.font = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    st.font_b = CreateFontW(-13, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    st.font_mono = CreateFontW(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Consolas");
+
+    auto scroll_proc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
+        State* s = reinterpret_cast<State*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+        if (m == WM_NCCREATE) {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(l);
+            SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return TRUE;
+        }
+        if (!s) return DefWindowProcW(h, m, w, l);
+        switch (m) {
+            case WM_VSCROLL: {
+                int code = LOWORD(w);
+                if (code == SB_LINEUP) s->scroll_y -= 33;
+                else if (code == SB_LINEDOWN) s->scroll_y += 33;
+                else if (code == SB_PAGEUP) s->scroll_y -= 264;
+                else if (code == SB_PAGEDOWN) s->scroll_y += 264;
+                else if (code == SB_THUMBTRACK || code == SB_THUMBPOSITION) {
+                    SCROLLINFO si{sizeof(si)};
+                    si.fMask = SIF_TRACKPOS;
+                    GetScrollInfo(h, SB_VERT, &si);
+                    s->scroll_y = si.nTrackPos;
+                }
+                s->reposition_scroll();
+                return 0;
+            }
+            case WM_MOUSEWHEEL: {
+                int delta = GET_WHEEL_DELTA_WPARAM(w);
+                s->scroll_y -= (delta / WHEEL_DELTA) * 66;
+                s->reposition_scroll();
+                return 0;
+            }
+            case WM_COMMAND: {
+                int id = LOWORD(w);
+                if (id >= 8000 && id < 8000 + static_cast<int>(all_singbox_params().size())) {
+                    const auto& pm = all_singbox_params()[static_cast<size_t>(id - 8000)];
+                    std::wstring wtitle = utf8_to_wide(std::string("Sing-box Parameter Help — ") + pm.label);
+                    std::wstring wbody = utf8_to_wide(format_param_help_text(pm));
+                    MessageBoxW(s->dlg, wbody.c_str(), wtitle.c_str(), MB_OK | MB_ICONINFORMATION);
+                    return 0;
+                }
+                break;
+            }
+        }
+        return DefWindowProcW(h, m, w, l);
+    };
+
+    auto dlg_proc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
+        State* s = reinterpret_cast<State*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+        if (m == WM_NCCREATE) {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(l);
+            SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return TRUE;
+        }
+        if (!s) return DefWindowProcW(h, m, w, l);
+        switch (m) {
+            case WM_APP + 10: {
+                int nt = std::clamp(static_cast<int>(w), 0, 6);
+                s->save_current_tab_values();
+                TabCtrl_SetCurSel(s->tab, nt);
+                s->populate_tab(nt);
+                return 0;
+            }
+            case WM_MOUSEWHEEL:
+                if (s->cur_tab != 6 && s->scroll_pane) {
+                    return SendMessageW(s->scroll_pane, WM_MOUSEWHEEL, w, l);
+                }
+                break;
+            case WM_NOTIFY: {
+                auto* nm = reinterpret_cast<NMHDR*>(l);
+                if (nm->hwndFrom == s->tab && nm->code == TCN_SELCHANGE) {
+                    s->save_current_tab_values();
+                    int sel = TabCtrl_GetCurSel(s->tab);
+                    s->populate_tab(sel);
+                    return 0;
+                }
+                break;
+            }
+            case WM_COMMAND: {
+                int id = LOWORD(w);
+                if (id == 7301) { // Reset All Defaults
+                    s->working.sb_params.clear();
+                    for (const auto& pm : all_singbox_params()) {
+                        s->working.sb_params[pm.key] = pm.default_val;
+                    }
+                    s->working.sync_sb_params_to_adapter();
+                    s->populate_tab(s->cur_tab);
+                    return 0;
+                }
+                if (id == 7302) { // Refresh JSON
+                    s->refresh_json_preview();
+                    SetWindowTextW(s->lbl_check, L"JSON refreshed from current settings.");
+                    return 0;
+                }
+                if (id == 7303) { // Validate with sing-box check
+                    s->refresh_json_preview();
+                    std::string js = generate_singbox_config_json(*s->prof, s->working.direct_bypass, *s->adapters, s->working);
+                    std::string out;
+                    bool pass = run_singbox_check(s->exe_dir, js, out);
+                    std::string summary = (pass ? "[PASS] " : "[ERROR] ") + out;
+                    SetWindowTextW(s->lbl_check, utf8_to_wide(summary).c_str());
+                    return 0;
+                }
+                if (id == IDOK) {
+                    s->save_current_tab_values();
+                    s->ok = true;
+                    s->done = true;
+                    return 0;
+                }
+                if (id == IDCANCEL) {
+                    s->done = true;
+                    return 0;
+                }
+                break;
+            }
+            case WM_CLOSE:
+                s->done = true;
+                return 0;
+        }
+        return DefWindowProcW(h, m, w, l);
+    };
+
+    HINSTANCE hi = GetModuleHandleW(nullptr);
+    WNDCLASSEXW swc{sizeof(swc)};
+    swc.lpfnWndProc = scroll_proc;
+    swc.hInstance = hi;
+    swc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    swc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+    swc.lpszClassName = L"VIRUS_SbScrollPane";
+    RegisterClassExW(&swc);
+
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.lpfnWndProc = dlg_proc;
+    wc.hInstance = hi;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+    wc.lpszClassName = L"VIRUS_DlgSingboxConfig";
+    RegisterClassExW(&wc);
+
+    RECT pr{};
+    GetWindowRect(parent, &pr);
+    int W = 880, H = 640;
+    int X = std::max(10, static_cast<int>(pr.left + ((pr.right - pr.left) - W) / 2));
+    int Y = std::max(10, static_cast<int>(pr.top + ((pr.bottom - pr.top) - H) / 2));
+    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, wc.lpszClassName,
+                               L"Sing-box Full Configuration (All Parameters + '?' Help) — VIRUS",
+                               WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+                               X, Y, W, H, parent, nullptr, hi, &st);
+    st.dlg = dlg;
+
+    HWND banner = CreateWindowExW(0, L"STATIC",
+        L"  Configure EVERY sing-box parameter across all sections. Click [?] beside any option for Function, Capabilities, Use Case & Example.",
+        WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE, 12, 8, 842, 22, dlg, nullptr, hi, nullptr);
+    SendMessageW(banner, WM_SETFONT, reinterpret_cast<WPARAM>(st.font_b), TRUE);
+
+    st.tab = CreateWindowExW(0, WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                             12, 34, 842, 514, dlg, reinterpret_cast<HMENU>(7300), hi, nullptr);
+    SendMessageW(st.tab, WM_SETFONT, reinterpret_cast<WPARAM>(st.font), TRUE);
+
+    const wchar_t* tab_labels[7] = {
+        L"Log (4)", L"TUN Adapter (All 37)", L"DNS Engine (21)",
+        L"Route && Dial (17)", L"NTP && Certs (8)", L"Experimental (20)", L"Live JSON && Check"
+    };
+    for (int i = 0; i < 7; ++i) {
+        TCITEMW ti{};
+        ti.mask = TCIF_TEXT;
+        ti.pszText = const_cast<wchar_t*>(tab_labels[i]);
+        TabCtrl_InsertItem(st.tab, i, &ti);
+    }
+
+    st.scroll_pane = CreateWindowExW(WS_EX_CLIENTEDGE, L"VIRUS_SbScrollPane", L"",
+                                     WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPCHILDREN,
+                                     20, 66, 826, 474, dlg, nullptr, hi, &st);
+
+    st.ed_json = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                 WS_CHILD | ES_MULTILINE | ES_READONLY | WS_VSCROLL | WS_HSCROLL,
+                                 20, 66, 826, 412, dlg, nullptr, hi, nullptr);
+    SendMessageW(st.ed_json, WM_SETFONT, reinterpret_cast<WPARAM>(st.font_mono), TRUE);
+
+    st.btn_refresh = CreateWindowExW(0, L"BUTTON", L"Refresh JSON", WS_CHILD | WS_TABSTOP,
+                                     20, 486, 114, 26, dlg, reinterpret_cast<HMENU>(7302), hi, nullptr);
+    SendMessageW(st.btn_refresh, WM_SETFONT, reinterpret_cast<WPARAM>(st.font), TRUE);
+
+    st.btn_check = CreateWindowExW(0, L"BUTTON", L"Validate (sing-box check)", WS_CHILD | WS_TABSTOP,
+                                   142, 486, 178, 26, dlg, reinterpret_cast<HMENU>(7303), hi, nullptr);
+    SendMessageW(st.btn_check, WM_SETFONT, reinterpret_cast<WPARAM>(st.font_b), TRUE);
+
+    st.lbl_check = CreateWindowExW(0, L"STATIC", L"Click 'Validate (sing-box check)' to verify generated JSON with bundled sing-box.exe.",
+                                   WS_CHILD | SS_LEFT | SS_CENTERIMAGE,
+                                   330, 486, 516, 26, dlg, nullptr, hi, nullptr);
+    SendMessageW(st.lbl_check, WM_SETFONT, reinterpret_cast<WPARAM>(st.font), TRUE);
+
+    HWND b_reset = CreateWindowExW(0, L"BUTTON", L"Reset All Defaults", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                                   12, 560, 136, 28, dlg, reinterpret_cast<HMENU>(7301), hi, nullptr);
+    SendMessageW(b_reset, WM_SETFONT, reinterpret_cast<WPARAM>(st.font), TRUE);
+
+    HWND b_ok = CreateWindowExW(0, L"BUTTON", L"Apply && Save", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                                646, 560, 108, 28, dlg, reinterpret_cast<HMENU>(IDOK), hi, nullptr);
+    SendMessageW(b_ok, WM_SETFONT, reinterpret_cast<WPARAM>(st.font_b), TRUE);
+
+    HWND b_cancel = CreateWindowExW(0, L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                                    762, 560, 92, 28, dlg, reinterpret_cast<HMENU>(IDCANCEL), hi, nullptr);
+    SendMessageW(b_cancel, WM_SETFONT, reinterpret_cast<WPARAM>(st.font), TRUE);
+
+    int clamped_tab = std::clamp(initial_tab, 0, 6);
+    TabCtrl_SetCurSel(st.tab, clamped_tab);
+    st.populate_tab(clamped_tab);
+
+    run_modal_loop(dlg, parent, st.done);
+    DeleteObject(st.font);
+    DeleteObject(st.font_b);
+    DeleteObject(st.font_mono);
     if (st.ok) {
         settings = std::move(st.working);
         return true;

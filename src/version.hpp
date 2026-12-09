@@ -4,8 +4,8 @@
 
 namespace virus {
 
-inline constexpr const char* VIRUS_VERSION = "1.3.0";
-inline constexpr const wchar_t* VIRUS_VERSION_W = L"1.3.0";
+inline constexpr const char* VIRUS_VERSION = "1.4.0";
+inline constexpr const wchar_t* VIRUS_VERSION_W = L"1.4.0";
 inline constexpr const char* VIRUS_APP_TITLE_A = "VIRUS — Versatile Internet Router with User-system Stability";
 inline constexpr const wchar_t* VIRUS_APP_TITLE_W = L"VIRUS — Versatile Internet Router with User-system Stability";
 inline constexpr const wchar_t* VIRUS_SHORT_NAME_W = L"VIRUS";

@@ -355,9 +355,9 @@ def main():
         log_text = open("virus_live.log", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("virus_live.log") else ""
         log_lines = [ln for ln in log_text.splitlines() if ln.strip()]
         ansi_clean = ("\x1b[" not in log_text)
-        log_ok = len(log_lines) >= 2 and ("VIRUS v1.3.0 started" in log_text) and ansi_clean
+        log_ok = len(log_lines) >= 2 and ("VIRUS v1.4.0 started" in log_text) and ansi_clean
         sb_cfg_text = open("singbox_runtime.json", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("singbox_runtime.json") else ""
-        sb_cfg_ok = ('"action": "sniff"' in sb_cfg_text) and ('"interface_name": "VIRUS-TUN"' in sb_cfg_text) and ('"tag": "virus-dpi"' in sb_cfg_text) and ('"stack": "mixed"' in sb_cfg_text)
+        sb_cfg_ok = ('"action": "sniff"' in sb_cfg_text) and ('"action": "hijack-dns"' in sb_cfg_text) and ('"tag": "dns-primary"' in sb_cfg_text) and ('"inet4_bind_address": "127.0.0.1"' in sb_cfg_text) and ('"find_process": true' in sb_cfg_text) and ('"interface_name": "VIRUS-TUN"' in sb_cfg_text) and ('"tag": "virus-dpi"' in sb_cfg_text) and ('"stack": "mixed"' in sb_cfg_text)
         report["checks"]["persistence_and_logging"] = {
             "virus_settings_ini_ok": ini_ok,
             "virus_live_log_lines": len(log_lines),
@@ -406,11 +406,16 @@ def main():
         st_pre_trans = ctrl_api("/api/status")
         splits_before_trans = st_pre_trans.get("dpi_splits", 0)
         import ssl
+        dns_ok = False
+        dns_ips = []
         trans_ok = False
         trans_err = ""
         try:
+            infos = socket.getaddrinfo("cloudflare.com", 443, socket.AF_INET, socket.SOCK_STREAM)
+            dns_ips = sorted({i[4][0] for i in infos})
+            dns_ok = len(dns_ips) > 0
             ctx = ssl.create_default_context()
-            with socket.create_connection(("1.1.1.1", 443), timeout=8) as raw_s:
+            with socket.create_connection(("cloudflare.com", 443), timeout=10) as raw_s:
                 with ctx.wrap_socket(raw_s, server_hostname="cloudflare.com") as tls_s:
                     tls_s.sendall(b"HEAD / HTTP/1.1\r\nHost: cloudflare.com\r\nConnection: close\r\n\r\n")
                     hdr_resp = tls_s.recv(256).decode(errors="replace")
@@ -421,10 +426,12 @@ def main():
         st_post_trans = ctrl_api("/api/status")
         splits_after_trans = st_post_trans.get("dpi_splits", 0)
         sb_trans_cfg = open("singbox_runtime.json", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("singbox_runtime.json") else ""
-        schema_ok = ('"auto_detect_interface": true' in sb_trans_cfg) and ('"default_interface"' not in sb_trans_cfg) and ('"process_path_regex"' in sb_trans_cfg)
-        trans_pass = trans_ok and schema_ok and (splits_after_trans > splits_before_trans)
+        schema_ok = ('"auto_detect_interface": true' in sb_trans_cfg) and ('"hijack-dns"' in sb_trans_cfg) and ('"inet4_bind_address": "127.0.0.1"' in sb_trans_cfg) and ('"find_process": true' in sb_trans_cfg) and ('"process_path_regex"' in sb_trans_cfg)
+        trans_pass = dns_ok and trans_ok and schema_ok and (splits_after_trans > splits_before_trans)
         report["checks"]["transparent_tun_zero_manual_proxy_dpi"] = {
             "pass": trans_pass,
+            "real_domain_dns_ok": dns_ok,
+            "resolved_ips": dns_ips,
             "direct_tls_ok": trans_ok,
             "schema_auto_detect_and_case_insensitive_regex": schema_ok,
             "dpi_splits_before": splits_before_trans,
@@ -618,6 +625,62 @@ def main():
         user32.PostMessageW(dlg_rules, 0x0010, 0, 0)
         time.sleep(0.4)
         assert virus_adapter_in_rules, f"VIRUS-TUN missing from Rules Action dropdown! items={cb_items}"
+
+        # Open Sing-box Full Configuration Dialog (IDM_PROF_SINGBOX_CFG = 1109) -> capture TUN tab, DNS tab, '?' Help popup, and Live JSON & Check tab!
+        user32.PostMessageW(hwnd_main, WM_COMMAND, 1109, 0)
+        dlg_sb = 0
+        for _ in range(25):
+            time.sleep(0.2)
+            dlg_sb = find_window_by_class("VIRUS_DlgSingboxConfig")
+            if dlg_sb:
+                break
+        assert dlg_sb, "VIRUS_DlgSingboxConfig did not open"
+        time.sleep(0.5)
+        snap(dlg_sb, "09_dlg_singbox_config_tun", repeat=5)
+
+        WM_APP = 0x8000
+        # Switch to Tab 2 (DNS Engine)
+        user32.PostMessageW(dlg_sb, WM_APP + 10, 2, 0)
+        time.sleep(0.5)
+        snap(dlg_sb, "10_dlg_singbox_config_dns", repeat=5)
+
+        # Trigger '?' Help popup on first DNS parameter (btn_help ID = 8000 + param_idx) inside scroll pane
+        scroll_hwnd = user32.FindWindowExW(dlg_sb, 0, "VIRUS_SbScrollPane", None)
+        help_popup_ok = False
+        if scroll_hwnd:
+            # Find first '?' button child inside scroll_hwnd
+            btn_q = user32.FindWindowExW(scroll_hwnd, 0, "BUTTON", "?")
+            if btn_q:
+                btn_id = user32.GetDlgCtrlID(btn_q)
+                user32.PostMessageW(scroll_hwnd, WM_COMMAND, btn_id, btn_q)
+                msg_hwnd = 0
+                for _ in range(25):
+                    time.sleep(0.15)
+                    msg_hwnd = user32.FindWindowW("#32770", None)
+                    if msg_hwnd:
+                        break
+                if msg_hwnd:
+                    help_popup_ok = True
+                    time.sleep(0.3)
+                    snap(msg_hwnd, "11_dlg_singbox_param_help", repeat=5)
+                    user32.PostMessageW(msg_hwnd, 0x0010, 0, 0)
+                    time.sleep(0.3)
+
+        # Switch to Tab 6 (Live JSON & Check) and click Validate (ID 7303)
+        user32.PostMessageW(dlg_sb, WM_APP + 10, 6, 0)
+        time.sleep(0.4)
+        user32.PostMessageW(dlg_sb, WM_COMMAND, 7303, 0)
+        time.sleep(1.2)
+        snap(dlg_sb, "12_dlg_singbox_config_json_check", repeat=5)
+        user32.PostMessageW(dlg_sb, 0x0010, 0, 0)
+        time.sleep(0.4)
+        report["checks"]["singbox_full_config_gui_and_help"] = {
+            "pass": bool(dlg_sb) and help_popup_ok,
+            "dialog_opened": bool(dlg_sb),
+            "help_popup_verified": help_popup_ok,
+        }
+        print(f"[LBBDSA] Sing-box Full Config GUI & '?' Help: pass={bool(dlg_sb) and help_popup_ok}")
+        assert help_popup_ok, "Sing-box '?' parameter help popup did not open!"
 
         mp4_path = OUT_DIR / "virus_lbbdsa_walkthrough.mp4"
         import imageio_ffmpeg

@@ -151,7 +151,7 @@ public:
         uint32_t best_if = 0;
         std::string best_name;
         std::string best_desc = "Auto (System Default)";
-        uint32_t best_score = 0xFFFFFFFFu;
+        [[maybe_unused]] uint32_t best_score = 0xFFFFFFFFu;
         std::string up_signature;
         std::string custom_tun_l;
         {

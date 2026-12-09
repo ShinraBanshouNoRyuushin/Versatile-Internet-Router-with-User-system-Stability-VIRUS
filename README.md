@@ -74,11 +74,11 @@ Every screenshot below was captured live on a clean-room **GitHub Actions `windo
 | **Proxifier `.ppx` XML Engine** | Full bidirectional `.ppx` v101/v102 parser &amp; writer (`ProxyList`, `ChainList`, `RuleList`, `Options`, `AdapterBinding`) with strictly read-only `Load .ppx` (`src/ppx_config.hpp`) |
 | **Lock-Free Zero-Restart Rule Engine** | Generation-stamped atomic rule snapshots with wildcard app/host/port matching, CIDR support, and `< 1 ms` hot-switching (`src/rule_engine.hpp`) |
 | **Sing-box `v1.14.8` + Wintun Bridge** | Compiles `.ppx` rules/proxies/chains/adapter-bindings natively into `sing-box` `gVisor` L3 TUN, streams live stdout/stderr, and polls Clash API `/connections` (`src/singbox_bridge.hpp`) |
-| **Local Mixed Proxy &amp; Router** | Native Win64 SOCKS4/4a/5 &amp; HTTP `CONNECT` engine on `127.0.0.1:10808` with `IP_UNICAST_IF` physical uplink pinning (`src/router_engine.hpp`) |
+| **Local Mixed Proxy &amp; Router** | Native Win64 SOCKS4/4a/5 &amp; HTTP `CONNECT` engine on `127.0.0.1:10808` with `IP_UNICAST_IF` physical uplink pinning (`src/router_engine.hpp`, `src/proxy_client.hpp`) |
 | **Adapter &amp; Uplink Monitor** | Live NIC telemetry (`GetAdaptersAddresses`), APIPA `169.254.x.x` rejection, `UINT64_MAX` link-speed sanitization, and `Virtual Up` detection for TUN/TAP interfaces (`src/adapter_monitor.hpp`) |
-| **User-System Stability Monitor** | Real-time Win32 Private Bytes, Working Set, Handle Count, GDI/USER object tracking, bounded ring buffers, and JobObject-guarded teardown (`src/stability_monitor.hpp`, `src/telemetry_store.hpp`) |
-| **Proxifier v4 Native Win32/GDI+ GUI** | Connections ListView, Blue/Green/White Traffic Graph, Statistics &amp; Adapters tabs, color-coded Output log, Proxy/Rule/Name Resolution dialogs, UAC + Common Controls v6 manifest, and System Tray icon (`src/main_gui.cpp`, `src/app.rc`) |
-| **Persistent State &amp; Live Logging** | Auto-persists `virus_settings.ini`, reloads last active `.ppx` profile on startup, and writes default-on `virus_live.log` with full buffer backfill (`src/settings_store.hpp`) |
+| **User-System Stability Monitor** | Real-time Win32 Private Bytes, Working Set, Handle Count, GDI/USER object tracking, bounded ring buffers, and JobObject-guarded teardown (`src/stability_guard.hpp`) |
+| **Proxifier v4 Native Win32/GDI+ GUI** | Connections ListView, Blue/Green/White Traffic Graph, Statistics &amp; Adapters tabs, color-coded Output log, Proxy/Rule/Name Resolution dialogs, UAC + Common Controls v6 manifest, and System Tray icon (`src/gui_main.hpp`, `src/gui_dialogs.hpp`, `src/main.cpp`, `src/virus.rc`, `src/virus.manifest`) |
+| **Persistent State &amp; Live Logging** | Auto-persists `virus_settings.ini`, reloads last active `.ppx` profile on startup, and writes default-on `virus_live.log` with full buffer backfill (`src/app_settings.hpp`) |
 
 ---
 
@@ -115,7 +115,7 @@ VIRUS extends standard Proxifier rules with native **Network Adapter Binding**:
 
 ## 🧪 Live Windows VM LBBDSA Verification
 
-Every commit and release is compiled and audited end-to-end on **GitHub Actions `windows-latest` (Administrator)** via [`tests/win_lbbdsa_harness.py`](tests/win_lbbdsa_harness.py) with **0 CI warning/error annotations**:
+Every commit and release is compiled and audited end-to-end on **GitHub Actions `windows-latest` (Administrator)** via [`tests/lbbdsa_windows_harness.py`](tests/lbbdsa_windows_harness.py) with **0 CI warning/error annotations**:
 
 | LBBDSA Gate (`v1.1.0` — [Run #8](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/actions/runs/48206633314)) | Verified Result |
 | :--- | :--- |

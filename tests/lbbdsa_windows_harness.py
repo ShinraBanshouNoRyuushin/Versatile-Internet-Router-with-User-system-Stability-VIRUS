@@ -366,7 +366,7 @@ def main():
         log_text = open("virus_live.log", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("virus_live.log") else ""
         log_lines = [ln for ln in log_text.splitlines() if ln.strip()]
         ansi_clean = ("\x1b[" not in log_text)
-        log_ok = len(log_lines) >= 2 and ("VIRUS v1.5.1 started" in log_text) and ansi_clean
+        log_ok = len(log_lines) >= 2 and ("VIRUS v1.6.0 started" in log_text) and ansi_clean
         sb_cfg_text = open("singbox_runtime.json", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("singbox_runtime.json") else ""
         no_subnet_overlap = ("172.16.0.0/12" not in sb_cfg_text)
         dns_detour_direct = ('"detour": "direct"' in sb_cfg_text)

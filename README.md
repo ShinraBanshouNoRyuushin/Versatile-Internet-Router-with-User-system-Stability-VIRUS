@@ -163,3 +163,5 @@ make all
 - **Security Policy:** See [`SECURITY.md`](SECURITY.md) for responsible disclosure and zero-kernel-driver guarantees.
 - **Contributing:** See [`CONTRIBUTING.md`](CONTRIBUTING.md) and our [Issue](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/issues) / Pull Request templates.
 - **License:** Released under the [MIT License](LICENSE).
+
+| [`v1.4.0`](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/releases/tag/v1.4.0) | 2026-12-09 | [`history/v1.4.0`](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/tree/history/v1.4.0) | [`v1.3.0...v1.4.0`](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/compare/v1.3.0...v1.4.0) | Native sing-box DNS engine + `hijack-dns` (#22), loopback bind + `find_process` (#23), all 107 sing-box config params + `?` help (#24, #25), 107-param Windows VM matrix (#26) |

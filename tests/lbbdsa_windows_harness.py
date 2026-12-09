@@ -636,7 +636,7 @@ def main():
         assert clean_names_pass, f"Mangled rule/adapter names found: {report['checks']['clean_rule_and_adapter_names']}"
 
         # Check 2d (#41): Interactive Toolbar Hover State (WM_MOUSEMOVE -> hover highlight screenshot)
-        tb_hwnd = user32.FindWindowExW(hwnd_main, 0, "VIRUS_Toolbar", None)
+        tb_hwnd = user32.FindWindowExW(hwnd_main, 0, "VIRUS_ToolbarClass", None)
         hover_pass = False
         if tb_hwnd:
             WM_MOUSEMOVE = 0x0200

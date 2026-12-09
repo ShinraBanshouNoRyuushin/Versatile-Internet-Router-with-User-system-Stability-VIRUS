@@ -358,23 +358,23 @@ private:
         bool byp = engine_.is_direct_bypass();
         bool dpi_on = engine_.get_app_settings().dpi_enabled;
         return {
-            {IDM_PROF_PROXIES,     L"Proxies",         8, 66},
-            {IDM_PROF_RULES,       L"Rules",           78, 52},
-            {IDM_PROF_ADAPTER_DPI, dpi_on ? L"Adapter/DPI: ON" : L"Adapter/DPI", 134, 110},
-            {IDM_PROF_SINGBOX_CFG, L"Sing-box Config", 248, 106},
-            {IDM_PROF_DNS,         L"Name Res.",       358, 72},
-            {IDM_FILE_LOAD,        L"Load .ppx",       434, 68},
-            {IDM_FILE_SAVE_AS,     L"Save .ppx",       506, 68},
-            {IDM_PROF_BYPASS,      byp ? L"Mode: BYPASS" : L"Mode: ACTIVE", 578, 102},
-            {IDM_VIEW_ADAPTERS,    L"Adapters",        684, 68},
-            {IDM_HELP_STABILITY,   L"Stability",       756, 66},
-            {IDM_LOG_CLEAR,        L"Clear Log",       826, 68},
+            {IDM_PROF_PROXIES,     L"Proxies",         6, 58},
+            {IDM_PROF_RULES,       L"Rules",           68, 46},
+            {IDM_PROF_ADAPTER_DPI, dpi_on ? L"TUN/DPI: ON" : L"TUN/DPI", 118, 86},
+            {IDM_PROF_SINGBOX_CFG, L"Sing-box Config", 208, 98},
+            {IDM_PROF_DNS,         L"Name Res.",       310, 66},
+            {IDM_FILE_LOAD,        L"Load .ppx",       380, 62},
+            {IDM_FILE_SAVE_AS,     L"Save .ppx",       446, 62},
+            {IDM_PROF_BYPASS,      byp ? L"Mode: BYPASS" : L"Mode: ACTIVE", 512, 94},
+            {IDM_VIEW_ADAPTERS,    L"Adapters",        610, 64},
+            {IDM_HELP_STABILITY,   L"Stability",       678, 60},
+            {IDM_LOG_CLEAR,        L"Clear Log",       742, 62},
         };
     }
 
     RECT priv_slider_rect(int tb_width) const {
-        int sw = 216;
-        int sx = std::max(902, tb_width - sw - 10);
+        int sw = 186;
+        int sx = std::max(810, tb_width - sw - 8);
         return RECT{sx, 4, sx + sw, 32};
     }
 

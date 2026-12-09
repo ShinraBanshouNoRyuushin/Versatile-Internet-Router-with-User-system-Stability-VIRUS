@@ -1350,7 +1350,7 @@ inline bool show_singbox_config_dialog(HWND parent, AppSettings& settings,
 
     HWND banner = CreateWindowExW(0, L"STATIC",
         L"  Configure EVERY sing-box parameter across all sections. Click [?] beside any option for Function, Capabilities, Use Case & Example.",
-        WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE, 12, 8, 842, 22, dlg, nullptr, hi, nullptr);
+        WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE | SS_NOPREFIX, 12, 8, 842, 22, dlg, nullptr, hi, nullptr);
     SendMessageW(banner, WM_SETFONT, reinterpret_cast<WPARAM>(st.font_b), TRUE);
 
     st.tab = CreateWindowExW(0, WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,

@@ -1,4 +1,6 @@
 #include "../src/app_settings.hpp"
+#include "../src/dns_resolver.hpp"
+#include "../src/dpi_engine.hpp"
 #include "../src/ppx_config.hpp"
 #include "../src/rule_engine.hpp"
 #include "../src/singbox_bridge.hpp"
@@ -132,13 +134,18 @@ int main() {
     auto eblk = eng.evaluate("firefox.exe", "api.example.com", "93.184.216.34", 443);
     CHECK(eblk.action_type == ActionType::BLOCK, "Hot-swapped Block rule applied immediately");
 
-    // 6. Sing-box v1.14.8 native .ppx rule compiler (gVisor TUN + proxy + bind_interface + reject + wildcard CIDR)
+    // 6. Sing-box v1.14.8 native .ppx rule compiler (mixed TUN + virus-dpi + disable_color + default_interface)
     AdapterInfo wifi;
     wifi.friendly_name = "Wi-Fi Adapter";
     wifi.is_up = true;
-    std::string sb_json = generate_singbox_config_json(parsed, false, {wifi});
+    wifi.is_active_uplink = true;
+    AppSettings sb_app_cfg;
+    std::string sb_json = generate_singbox_config_json(parsed, false, {wifi}, sb_app_cfg);
     CHECK(sb_json.find("\"interface_name\": \"VIRUS-TUN\"") != std::string::npos, "Sing-box TUN interface name present");
-    CHECK(sb_json.find("\"stack\": \"gvisor\"") != std::string::npos, "Sing-box uses user-space gVisor stack");
+    CHECK(sb_json.find("\"stack\": \"mixed\"") != std::string::npos, "Sing-box defaults to resilient mixed stack");
+    CHECK(sb_json.find("\"disable_color\": true") != std::string::npos, "Sing-box disables raw ANSI color codes");
+    CHECK(sb_json.find("\"tag\": \"virus-dpi\"") != std::string::npos, "Sing-box emits virus-dpi GreenDPI outbound by default");
+    CHECK(sb_json.find("\"default_interface\": \"Wi-Fi Adapter\"") != std::string::npos, "Sing-box pins physical uplink default_interface");
     CHECK(sb_json.find("\"action\": \"sniff\"") != std::string::npos, "Sing-box sniff action enabled");
     CHECK(sb_json.find("\"VIRUS.exe\"") != std::string::npos, "Sing-box excludes VIRUS.exe from TUN loop");
     CHECK(sb_json.find("\"ip_is_private\": true") != std::string::npos, "Sing-box preserves private LAN routes");
@@ -166,6 +173,112 @@ int main() {
     std::error_code ec;
     std::filesystem::remove(get_settings_path(tmp_dir), ec);
 
-    std::cout << "[PASS] All " << g_pass << " VIRUS v1.1.0 C++23 core unit tests passed!\n";
+    // 8. AppSettings v1.2.0 Adapter + GreenDPI + DoH persistence round-trip
+    {
+        AppSettings cfg_out;
+        cfg_out.adapter_name = "Custom-VIRUS-TUN";
+        cfg_out.adapter_ipv4 = "10.88.0.1/30";
+        cfg_out.adapter_mtu = 1420;
+        cfg_out.adapter_stack = "system";
+        cfg_out.dpi_enabled = true;
+        cfg_out.dpi_fragment_size = 32;
+        cfg_out.dpi_sni_midpoint = true;
+        cfg_out.dpi_tls_records = true;
+        cfg_out.dpi_fragment_delay_ms = 5;
+        cfg_out.doh_enabled = true;
+        cfg_out.doh_primary = "https://1.1.1.1/dns-query";
+        cfg_out.doh_fallback = "https://9.9.9.9/dns-query";
+        CHECK(save_app_settings(tmp_dir, cfg_out), "Saved v1.2.0 adapter/DPI settings");
+        AppSettings cfg_in;
+        CHECK(load_app_settings(tmp_dir, cfg_in), "Loaded v1.2.0 adapter/DPI settings");
+        CHECK(cfg_in.adapter_name == "Custom-VIRUS-TUN" && cfg_in.adapter_mtu == 1420 && cfg_in.adapter_stack == "system", "Restored custom adapter settings");
+        CHECK(cfg_in.dpi_enabled && cfg_in.dpi_fragment_size == 32 && cfg_in.dpi_tls_records && cfg_in.dpi_fragment_delay_ms == 5, "Restored GreenDPI settings");
+        CHECK(cfg_in.doh_enabled && cfg_in.doh_fallback == "https://9.9.9.9/dns-query", "Restored DoH settings");
+        std::string custom_sb = generate_singbox_config_json(parsed, false, {wifi}, cfg_in);
+        CHECK(custom_sb.find("\"interface_name\": \"Custom-VIRUS-TUN\"") != std::string::npos, "Custom adapter name compiled into sing-box JSON");
+        CHECK(custom_sb.find("\"mtu\": 1420") != std::string::npos, "Custom MTU compiled into sing-box JSON");
+        std::filesystem::remove(get_settings_path(tmp_dir), ec);
+    }
+
+    // 9. GreenDPI v4.8.1 Surgical SNI-Midpoint Split on 2.2 KB PQ ML-KEM TLS 1.3 ClientHello + HTTP Host Split + ANSI Strip
+    {
+        // Build realistic 2.2 KB TLS 1.3 ClientHello with SNI "blocked.example.org"
+        std::string sni = "blocked.example.org";
+        std::vector<uint8_t> sni_ext;
+        // ext_type = 0x0000
+        sni_ext.push_back(0x00); sni_ext.push_back(0x00);
+        uint16_t list_len = static_cast<uint16_t>(3 + sni.size());
+        uint16_t ext_len = static_cast<uint16_t>(2 + list_len);
+        sni_ext.push_back(static_cast<uint8_t>(ext_len >> 8)); sni_ext.push_back(static_cast<uint8_t>(ext_len & 0xFF));
+        sni_ext.push_back(static_cast<uint8_t>(list_len >> 8)); sni_ext.push_back(static_cast<uint8_t>(list_len & 0xFF));
+        sni_ext.push_back(0x00); // host_name
+        sni_ext.push_back(static_cast<uint8_t>(sni.size() >> 8)); sni_ext.push_back(static_cast<uint8_t>(sni.size() & 0xFF));
+        sni_ext.insert(sni_ext.end(), sni.begin(), sni.end());
+
+        // Add 2048-byte dummy PQ ML-KEM key_share extension (type 0x0033)
+        std::vector<uint8_t> pq_ext;
+        pq_ext.push_back(0x00); pq_ext.push_back(0x33);
+        uint16_t pq_len = 2048;
+        pq_ext.push_back(static_cast<uint8_t>(pq_len >> 8)); pq_ext.push_back(static_cast<uint8_t>(pq_len & 0xFF));
+        pq_ext.insert(pq_ext.end(), pq_len, 0xAB);
+
+        std::vector<uint8_t> exts;
+        exts.insert(exts.end(), sni_ext.begin(), sni_ext.end());
+        exts.insert(exts.end(), pq_ext.begin(), pq_ext.end());
+
+        std::vector<uint8_t> body;
+        body.push_back(0x03); body.push_back(0x03); // TLS 1.2 legacy version
+        body.insert(body.end(), 32, 0x11);          // Random
+        body.push_back(0x00);                       // Session ID len = 0
+        body.push_back(0x00); body.push_back(0x02); body.push_back(0x13); body.push_back(0x01); // Cipher suites
+        body.push_back(0x01); body.push_back(0x00); // Compression
+        uint16_t exts_len = static_cast<uint16_t>(exts.size());
+        body.push_back(static_cast<uint8_t>(exts_len >> 8)); body.push_back(static_cast<uint8_t>(exts_len & 0xFF));
+        body.insert(body.end(), exts.begin(), exts.end());
+
+        std::vector<uint8_t> hs;
+        hs.push_back(0x01); // ClientHello
+        uint32_t bl = static_cast<uint32_t>(body.size());
+        hs.push_back(static_cast<uint8_t>((bl >> 16) & 0xFF));
+        hs.push_back(static_cast<uint8_t>((bl >> 8) & 0xFF));
+        hs.push_back(static_cast<uint8_t>(bl & 0xFF));
+        hs.insert(hs.end(), body.begin(), body.end());
+
+        std::vector<uint8_t> rec;
+        rec.push_back(0x16); rec.push_back(0x03); rec.push_back(0x01);
+        uint16_t rl = static_cast<uint16_t>(hs.size());
+        rec.push_back(static_cast<uint8_t>(rl >> 8)); rec.push_back(static_cast<uint8_t>(rl & 0xFF));
+        rec.insert(rec.end(), hs.begin(), hs.end());
+
+        DpiConfig dcfg;
+        dcfg.enabled = true;
+        dcfg.sni_midpoint_split = true;
+        dcfg.tls_records = false;
+        auto segs = DpiEngine::build_fragments(rec.data(), rec.size(), dcfg.enabled, dcfg.fragment_size, dcfg.tls_records, dcfg.sni_midpoint_split);
+        CHECK(segs.size() >= 2 && segs.size() <= 3, "PQ ML-KEM ClientHello split into 2-3 surgical TCP segments");
+        std::vector<uint8_t> reassembled;
+        bool full_sni_in_single_seg = false;
+        for (const auto& sg : segs) {
+            std::string sg_str(reinterpret_cast<const char*>(sg.data()), sg.size());
+            if (sg_str.find(sni) != std::string::npos) full_sni_in_single_seg = true;
+            reassembled.insert(reassembled.end(), sg.begin(), sg.end());
+        }
+        CHECK(!full_sni_in_single_seg, "SNI hostname cleanly severed across segments (DPI blind)");
+        CHECK(reassembled == rec, "Surgical TCP segments reassemble byte-for-byte identically");
+
+        // HTTP Host header split
+        std::string http_req = "GET / HTTP/1.1\r\nHost: blocked.example.org\r\nUser-Agent: Test\r\n\r\n";
+        auto hsegs = DpiEngine::build_fragments(reinterpret_cast<const uint8_t*>(http_req.data()), http_req.size(), dcfg.enabled, dcfg.fragment_size, dcfg.tls_records, dcfg.sni_midpoint_split);
+        CHECK(hsegs.size() == 2, "HTTP Host header split into 2 segments");
+        std::string h_re;
+        for (const auto& sg : hsegs) h_re.append(reinterpret_cast<const char*>(sg.data()), sg.size());
+        CHECK(h_re == http_req, "HTTP segments reassemble identically");
+
+        // ANSI escape stripping
+        std::string dirty = "\x1b[33mWARN\x1b[0m[0001] \x1b[38;5;208mtest\x1b[0m";
+        CHECK(sb_detail::strip_ansi(dirty) == "WARN[0001] test", "strip_ansi removes ANSI color escapes cleanly");
+    }
+
+    std::cout << "[PASS] All " << g_pass << " VIRUS v1.2.0 C++23 core unit tests passed!\n";
     return 0;
 }

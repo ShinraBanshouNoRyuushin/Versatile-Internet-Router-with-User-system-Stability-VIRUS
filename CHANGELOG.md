@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.2.0] - 2026-12-09
+### Added
+- **Merged GreenDPI-Circumvention (`src/dpi_engine.hpp`, `src/dns_resolver.hpp`, #13):** Integrated surgical 2–3 segment TLS ClientHello SNI-midpoint fragmentation (safe for 2.2 KB Post-Quantum ML-KEM key shares), optional RFC 8446 TLS record-layer split, HTTP `Host` header split, and RFC 8484 WinHTTP Encrypted DNS-over-HTTPS (`1.1.1.1` / `8.8.8.8`) enabled **by default** directly inside VIRUS — eliminating dual-Wintun collisions.
+- **Adapter & GreenDPI Settings Dialog (`Profile -> Adapter & DPI Settings...` + Toolbar Button, #14):** Full live configuration of virtual adapter enable/disable, custom adapter name, IPv4/IPv6 CIDR, MTU (`1280–9000`), TUN stack (`mixed` / `system` / `gvisor`), Auto Route, Strict Route, Protocol Sniffing, Exclude CIDRs, DPI fragmentation controls, and Primary/Fallback DoH servers, all persisted atomically in `virus_settings.ini`.
+
+### Fixed
+- **VIRUS Virtual Adapter Visible in Proxification Rules (#15):** Removed the `is_virus_tun` filter in `show_rule_edit_dialog()` and pinned VIRUS's own adapter (`VIRUS-TUN [VIRUS DPI TUN]`) at the top of the Rule Action dropdown so applications can explicitly route through VIRUS's DPI TUN.
+- **Resilient Mixed TUN Stack, Physical Uplink Pinning & Clean Logs (#12):** Eliminated dual-TUN `endpoint not connected` / `connection timed out` routing failures by defaulting to `mixed` stack, pinning the active physical uplink via `default_interface`/`bind_interface`, routing Direct + VIRUS-adapter + legacy `"DPI Circumvention"` rules through the local `virus-dpi` outbound, adding a 250 ms Wintun handle release pause on reload, and stripping raw ANSI color escape codes from `sing-box` logs (`disable_color: true` + `strip_ansi()`).
+
 ## [1.1.0] - 2026-12-09
 ### Fixed & Added
 - **UAC Elevation Manifest (`src/virus.manifest`, #9):** Embedded `requireAdministrator` + Common Controls v6 + Per-Monitor DPI manifest into `VIRUS.exe` so `VIRUS-TUN` (`wintun.dll` + `sing-box v1.14.8`) launches active immediately on Windows 10/11 without falling back to `TUN Standby (Needs Admin)`. Added `File -> Restart as Administrator`.

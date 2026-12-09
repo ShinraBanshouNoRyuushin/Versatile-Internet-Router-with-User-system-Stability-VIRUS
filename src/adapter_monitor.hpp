@@ -55,6 +55,16 @@ public:
         change_cb_ = std::move(cb);
     }
 
+    void set_virus_adapter_name(const std::string& name) {
+        std::lock_guard lk(mu_);
+        virus_adapter_name_ = name.empty() ? std::string(VIRUS_TUN_NAME) : name;
+    }
+
+    std::string virus_adapter_name() const {
+        std::lock_guard lk(mu_);
+        return virus_adapter_name_;
+    }
+
     void start() {
         if (running_.exchange(true)) return;
         refresh_now();
@@ -83,6 +93,11 @@ public:
         return active_uplink_if_.load(std::memory_order_acquire);
     }
 
+    std::string active_uplink_name() const {
+        std::lock_guard lk(mu_);
+        return active_uplink_name_;
+    }
+
     std::string active_uplink_summary() const {
         std::lock_guard lk(mu_);
         return active_uplink_desc_;
@@ -106,6 +121,12 @@ public:
         if (query_name.empty()) return false;
         std::string ql = to_lower_copy(query_name);
         std::lock_guard lk(mu_);
+        // If user explicitly bound to VIRUS's own adapter, report it UP (routed via built-in DPI engine -> physical uplink)
+        if (ql == to_lower_copy(virus_adapter_name_) || ql == to_lower_copy(VIRUS_TUN_NAME)) {
+            exact_name_out = virus_adapter_name_;
+            if_index_out = active_uplink_if_.load(std::memory_order_acquire);
+            return true;
+        }
         // Exact match first
         for (const auto& a : adapters_) {
             if (a.is_up && !a.is_virus_tun && to_lower_copy(a.friendly_name) == ql) {
@@ -128,9 +149,15 @@ public:
     void refresh_now() {
         std::vector<AdapterInfo> found;
         uint32_t best_if = 0;
+        std::string best_name;
         std::string best_desc = "Auto (System Default)";
         uint32_t best_score = 0xFFFFFFFFu;
         std::string up_signature;
+        std::string custom_tun_l;
+        {
+            std::lock_guard lk(mu_);
+            custom_tun_l = to_lower_copy(virus_adapter_name_);
+        }
 
 #ifdef _WIN32
         ULONG flags = GAA_FLAG_INCLUDE_PREFIX | GAA_FLAG_INCLUDE_GATEWAYS;
@@ -172,10 +199,12 @@ public:
 
                 std::string fn_l = to_lower_copy(info.friendly_name);
                 std::string desc_l = to_lower_copy(info.description);
-                info.is_virus_tun = (fn_l.find("virus-tun") != std::string::npos ||
-                                     (fn_l.find("virus") != std::string::npos && (desc_l.find("wintun") != std::string::npos || desc_l.find("sing-tun") != std::string::npos)));
+                bool is_tun_desc = (desc_l.find("wintun") != std::string::npos || desc_l.find("sing-tun") != std::string::npos);
+                info.is_virus_tun = (fn_l == custom_tun_l) ||
+                                    (fn_l.find("virus-tun") != std::string::npos) ||
+                                    (fn_l.find("virus") != std::string::npos && is_tun_desc);
                 info.is_virtual = info.is_virus_tun ||
-                                  desc_l.find("wintun") != std::string::npos ||
+                                  is_tun_desc ||
                                   desc_l.find("tunnel") != std::string::npos ||
                                   desc_l.find("wireguard") != std::string::npos ||
                                   desc_l.find("virtual") != std::string::npos ||
@@ -230,6 +259,7 @@ public:
                     if (score < best_score) {
                         best_score = score;
                         best_if = info.if_index;
+                        best_name = info.friendly_name;
                         best_desc = info.friendly_name + " (" + info.ipv4 + ", if=" + std::to_string(info.if_index) + ")";
                     }
                 }
@@ -254,6 +284,7 @@ public:
             }
             last_up_signature_ = up_signature;
             adapters_ = std::move(found);
+            active_uplink_name_ = best_name;
             active_uplink_desc_ = best_desc;
         }
 
@@ -287,7 +318,9 @@ private:
     ChangeCallback change_cb_;
     std::vector<AdapterInfo> adapters_;
     std::string last_up_signature_;
+    std::string virus_adapter_name_ = VIRUS_TUN_NAME;
     std::atomic<uint32_t> active_uplink_if_{0};
+    std::string active_uplink_name_;
     std::string active_uplink_desc_ = "Detecting...";
     std::atomic<bool> running_{false};
     std::thread worker_;

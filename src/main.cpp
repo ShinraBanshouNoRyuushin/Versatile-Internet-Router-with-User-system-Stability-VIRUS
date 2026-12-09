@@ -97,7 +97,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
 
     virus::RouterEngine engine;
     engine.set_output_level(static_cast<virus::LogSeverity>(settings.output_level));
-    engine.start(prof, exe_dir, control_port, settings.log_to_file, settings.direct_bypass);
+    engine.start(prof, exe_dir, control_port, settings.log_to_file, settings.direct_bypass, settings);
 
     virus::ui::MainWindow win(engine, settings);
     int exit_code = 0;

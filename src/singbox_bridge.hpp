@@ -1,5 +1,6 @@
 #pragma once
 #include "adapter_monitor.hpp"
+#include "app_settings.hpp"
 #include "ppx_config.hpp"
 #include "rule_engine.hpp"
 #include "version.hpp"
@@ -45,6 +46,22 @@ inline std::string json_escape(const std::string& in) {
     return out;
 }
 
+inline std::string strip_ansi(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (static_cast<unsigned char>(in[i]) == 0x1B && i + 1 < in.size() && in[i + 1] == '[') {
+            i += 2;
+            while (i < in.size() && !((in[i] >= 'A' && in[i] <= 'Z') || (in[i] >= 'a' && in[i] <= 'z'))) {
+                ++i;
+            }
+            continue;
+        }
+        out.push_back(in[i]);
+    }
+    return out;
+}
+
 inline std::string json_str_array(const std::vector<std::string>& items) {
     std::ostringstream os;
     os << "[";
@@ -67,6 +84,28 @@ inline std::string json_int_array(const std::vector<int>& items) {
     return os.str();
 }
 
+inline std::vector<std::string> split_csv(const std::string& s) {
+    std::vector<std::string> out;
+    std::stringstream ss(s);
+    std::string tok;
+    while (std::getline(ss, tok, ',')) {
+        std::string t = settings_detail::trim(tok);
+        if (!t.empty()) out.push_back(t);
+    }
+    return out;
+}
+
+inline bool is_virus_dpi_adapter_ref(const std::string& query, const AppSettings& settings) {
+    if (query.empty()) return false;
+    std::string ql = AdapterMonitor::to_lower_copy(query);
+    if (ql == AdapterMonitor::to_lower_copy(settings.effective_adapter_name())) return true;
+    if (ql == AdapterMonitor::to_lower_copy(VIRUS_TUN_NAME)) return true;
+    // Seamless compatibility with legacy GreenDPI / Eternal Dragon.ppx "DPI Circumvention" rules:
+    // route through VIRUS's merged GreenDPI engine instead of creating a double-TUN collision!
+    if (ql == "dpi circumvention") return true;
+    return false;
+}
+
 inline bool resolve_adapter_up(const std::string& query, const std::vector<AdapterInfo>& adapters, std::string& exact_name) {
     if (adapters.empty()) {
         exact_name = query;
@@ -86,6 +125,15 @@ inline bool resolve_adapter_up(const std::string& query, const std::vector<Adapt
         }
     }
     return false;
+}
+
+inline std::string find_active_physical_uplink(const std::vector<AdapterInfo>& adapters) {
+    for (const auto& a : adapters) {
+        if (a.is_active_uplink && a.is_up && !a.is_virus_tun && !a.friendly_name.empty()) {
+            return a.friendly_name;
+        }
+    }
+    return {};
 }
 
 // Convert wildcard IPv4 patterns like 10.77.0.* to CIDR 10.77.0.0/24
@@ -115,47 +163,61 @@ inline bool wildcard_ip_to_cidr(const std::string& tok, std::string& cidr_out) {
 
 } // namespace sb_detail
 
-// Compiles a ProxifierProfile (.ppx) directly into a sing-box v1.14.8 native JSON config:
-// - Real per-application process_name routing at the L3 TUN layer (TCP + UDP)
-// - Native Proxy Server outbounds (SOCKS4/5, HTTP/HTTPS)
-// - Native Adapter-bound Direct outbounds (bind_interface) with automatic Kill Switch fallthrough when adapter is Down
+// Compiles a ProxifierProfile (.ppx) + AppSettings (Adapter & DPI) directly into a sing-box v1.14.8 native JSON config:
+// - Configurable Wintun adapter (name, IPv4/IPv6 CIDR, MTU, stack [mixed/system/gvisor], auto_route, strict_route, exclude_cidrs)
+// - Merged GreenDPI-Circumvention outbound ("virus-dpi" -> 127.0.0.1:local_proxy_port) enabled by default
+// - Physical uplink pinning so direct egress never loops into any virtual TUN adapter
+// - Native Proxy Server outbounds + Physical Adapter bindings with automatic [Kill Switch] fallthrough
 // - Clash API enabled for live GUI Connections, Traffic Graph, Statistics & Endpoint Logging
 inline std::string generate_singbox_config_json(const ProxifierProfile& prof,
                                                 bool direct_bypass = false,
-                                                const std::vector<AdapterInfo>& adapters = {}) {
+                                                const std::vector<AdapterInfo>& adapters = {},
+                                                const AppSettings& settings = AppSettings{}) {
+    std::string tun_name = settings.effective_adapter_name();
+    std::string ipv4 = settings.adapter_ipv4.empty() ? "172.19.0.1/30" : settings.adapter_ipv4;
+    if (ipv4.find('/') == std::string::npos) ipv4 += "/30";
+    std::vector<std::string> addrs = {ipv4};
+    if (!settings.adapter_ipv6.empty()) addrs.push_back(settings.adapter_ipv6);
+
+    int mtu = std::clamp(settings.adapter_mtu, 1280, 9000);
+    std::string stack = settings_detail::sanitize_stack(settings.adapter_stack);
+    auto excludes = sb_detail::split_csv(settings.adapter_exclude_cidrs);
+    if (excludes.empty()) {
+        excludes = {"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"};
+    }
+    std::string phys_uplink = sb_detail::find_active_physical_uplink(adapters);
+
     std::ostringstream os;
     os << "{\n"
        << "  \"log\": {\n"
        << "    \"level\": \"warn\",\n"
-       << "    \"timestamp\": true\n"
+       << "    \"timestamp\": true,\n"
+       << "    \"disable_color\": true\n"
        << "  },\n"
        << "  \"inbounds\": [\n"
        << "    {\n"
        << "      \"type\": \"tun\",\n"
        << "      \"tag\": \"virus-tun\",\n"
-       << "      \"interface_name\": \"" << VIRUS_TUN_NAME << "\",\n"
-       << "      \"address\": [\"172.19.0.1/30\"],\n"
-       << "      \"mtu\": 1420,\n"
-       << "      \"auto_route\": true,\n"
-       << "      \"strict_route\": false,\n"
-       << "      \"stack\": \"gvisor\",\n"
-       << "      \"route_exclude_address\": [\n"
-       << "        \"127.0.0.0/8\",\n"
-       << "        \"10.0.0.0/8\",\n"
-       << "        \"172.16.0.0/12\",\n"
-       << "        \"192.168.0.0/16\",\n"
-       << "        \"169.254.0.0/16\"\n"
-       << "      ]\n"
+       << "      \"interface_name\": \"" << sb_detail::json_escape(tun_name) << "\",\n"
+       << "      \"address\": " << sb_detail::json_str_array(addrs) << ",\n"
+       << "      \"mtu\": " << mtu << ",\n"
+       << "      \"auto_route\": " << (settings.adapter_auto_route ? "true" : "false") << ",\n"
+       << "      \"strict_route\": " << (settings.adapter_strict_route ? "true" : "false") << ",\n"
+       << "      \"stack\": \"" << sb_detail::json_escape(stack) << "\",\n"
+       << "      \"route_exclude_address\": " << sb_detail::json_str_array(excludes) << "\n"
        << "    }\n"
        << "  ],\n"
        << "  \"outbounds\": [\n"
        << "    {\n"
        << "      \"type\": \"direct\",\n"
-       << "      \"tag\": \"direct\"\n"
-       << "    },\n"
+       << "      \"tag\": \"direct\"";
+    if (!phys_uplink.empty()) {
+        os << ",\n      \"bind_interface\": \"" << sb_detail::json_escape(phys_uplink) << "\"";
+    }
+    os << "\n    },\n"
        << "    {\n"
        << "      \"type\": \"socks\",\n"
-       << "      \"tag\": \"virus-router\",\n"
+       << "      \"tag\": \"virus-dpi\",\n"
        << "      \"server\": \"127.0.0.1\",\n"
        << "      \"server_port\": " << prof.options.local_proxy_port << ",\n"
        << "      \"version\": \"5\"\n"
@@ -193,11 +255,12 @@ inline std::string generate_singbox_config_json(const ProxifierProfile& prof,
         }
     }
 
-    // Emit native Adapter-bound Direct outbounds for UP adapters referenced in rules
+    // Emit native Adapter-bound Direct outbounds for physical/external UP adapters referenced in rules
     std::map<std::string, std::string> if_tag_map; // lower_name -> tag
     int if_seq = 0;
     for (const auto& r : prof.rules) {
         if (!r.enabled || r.action_type != ActionType::DIRECT || r.bind_interface.empty()) continue;
+        if (sb_detail::is_virus_dpi_adapter_ref(r.bind_interface, settings)) continue; // Uses built-in virus-dpi outbound
         std::string exact_if;
         if (sb_detail::resolve_adapter_up(r.bind_interface, adapters, exact_if)) {
             std::string key = AdapterMonitor::to_lower_copy(exact_if);
@@ -215,18 +278,32 @@ inline std::string generate_singbox_config_json(const ProxifierProfile& prof,
 
     os << "\n  ],\n";
 
-    // Build native route rules
-    std::string final_outbound = "direct";
-    os << "  \"route\": {\n"
-       << "    \"auto_detect_interface\": true,\n"
-       << "    \"rules\": [\n"
-       << "      { \"action\": \"sniff\" },\n"
-       << "      {\n"
+    // Default egress: when DPI circumvention is enabled (default ON) and not bypassed, TCP traffic uses built-in virus-dpi
+    bool use_dpi_default = settings.dpi_enabled && !direct_bypass;
+    std::string default_direct_out = use_dpi_default ? "virus-dpi" : "direct";
+    std::string final_outbound = default_direct_out;
+
+    os << "  \"route\": {\n";
+    if (!phys_uplink.empty()) {
+        os << "    \"default_interface\": \"" << sb_detail::json_escape(phys_uplink) << "\",\n";
+    } else {
+        os << "    \"auto_detect_interface\": true,\n";
+    }
+    os << "    \"rules\": [\n";
+    if (settings.adapter_sniff) {
+        os << "      { \"action\": \"sniff\" },\n";
+    }
+    // Critical loop-guard: VIRUS.exe, sing-box.exe, and private/UDP DNS always go straight out physical uplink
+    os << "      {\n"
        << "        \"process_name\": [\"VIRUS.exe\", \"sing-box.exe\", \"SingGreenRouter.exe\", \"GreenTunnel.exe\"],\n"
        << "        \"outbound\": \"direct\"\n"
        << "      },\n"
        << "      {\n"
        << "        \"ip_is_private\": true,\n"
+       << "        \"outbound\": \"direct\"\n"
+       << "      },\n"
+       << "      {\n"
+       << "        \"network\": \"udp\",\n"
        << "        \"outbound\": \"direct\"\n"
        << "      }";
 
@@ -236,22 +313,37 @@ inline std::string generate_singbox_config_json(const ProxifierProfile& prof,
 
             // Resolve target outbound or reject action
             bool is_reject = (r.action_type == ActionType::BLOCK);
-            std::string out_tag = "direct";
+            std::string out_tag = default_direct_out;
             if (r.action_type == ActionType::PROXY) {
                 if (prof.find_proxy(r.action_id)) out_tag = "proxy-" + std::to_string(r.action_id);
-                else out_tag = "direct";
+                else out_tag = default_direct_out;
             } else if (r.action_type == ActionType::CHAIN) {
                 if (const auto* ch = prof.find_chain(r.action_id); ch && !ch->proxy_ids.empty() && prof.find_proxy(ch->proxy_ids.front())) {
                     out_tag = "proxy-" + std::to_string(ch->proxy_ids.front());
                 }
-            } else if (r.action_type == ActionType::DIRECT && !r.bind_interface.empty()) {
-                std::string exact_if;
-                if (!sb_detail::resolve_adapter_up(r.bind_interface, adapters, exact_if)) {
-                    // Bound adapter is currently DOWN — skip rule so [Kill Switch] below takes effect!
-                    continue;
+            } else if (r.action_type == ActionType::DIRECT) {
+                if (!r.bind_interface.empty()) {
+                    if (sb_detail::is_virus_dpi_adapter_ref(r.bind_interface, settings)) {
+                        // Explicitly routed via VIRUS's own DPI-circumvention adapter
+                        out_tag = settings.dpi_enabled ? "virus-dpi" : "direct";
+                    } else {
+                        std::string exact_if;
+                        if (!sb_detail::resolve_adapter_up(r.bind_interface, adapters, exact_if)) {
+                            // Bound physical adapter is currently DOWN — skip rule so [Kill Switch] below takes effect!
+                            continue;
+                        }
+                        auto it = if_tag_map.find(AdapterMonitor::to_lower_copy(exact_if));
+                        out_tag = (it != if_tag_map.end()) ? it->second : "direct";
+                    }
+                } else {
+                    // Explicit "Direct Only" rules stay direct without DPI splitting if named "Direct Only"
+                    std::string nl = AdapterMonitor::to_lower_copy(r.name);
+                    if (nl.find("direct only") != std::string::npos || nl.find("localhost") != std::string::npos) {
+                        out_tag = "direct";
+                    } else {
+                        out_tag = default_direct_out;
+                    }
                 }
-                auto it = if_tag_map.find(AdapterMonitor::to_lower_copy(exact_if));
-                if (it != if_tag_map.end()) out_tag = it->second;
             }
 
             // Collect rule matchers
@@ -313,7 +405,6 @@ inline std::string generate_singbox_config_json(const ProxifierProfile& prof,
                             !ip_cidrs.empty() || !ports.empty() || !port_ranges.empty();
 
             if (!has_cond) {
-                // Catch-all rule (e.g., Default or Adapter (All))
                 bool had_any_filter = !detail::trim_copy(r.applications).empty() ||
                                       !detail::trim_copy(r.targets).empty() ||
                                       !detail::trim_copy(r.ports).empty();
@@ -323,7 +414,7 @@ inline std::string generate_singbox_config_json(const ProxifierProfile& prof,
                     } else {
                         final_outbound = out_tag;
                     }
-                    break; // Nothing after a catch-all rule can match
+                    break;
                 }
                 continue;
             }
@@ -416,42 +507,48 @@ public:
     }
 
     bool start(const ProxifierProfile& prof, const std::string& exe_dir,
-               bool direct_bypass = false, const std::vector<AdapterInfo>& adapters = {}) {
+               bool direct_bypass = false, const std::vector<AdapterInfo>& adapters = {},
+               const AppSettings& settings = AppSettings{}) {
         stop();
         exe_dir_ = exe_dir;
         clash_port_ = prof.options.singbox_clash_port;
+        active_adapter_name_ = settings.effective_adapter_name();
+        active_stack_ = settings_detail::sanitize_stack(settings.adapter_stack);
         config_path_ = (std::filesystem::u8path(exe_dir) / "singbox_runtime.json").string();
 
-        if (!prof.options.tun_enabled) {
-            set_status("TUN Disabled (Mixed Proxy Mode Active)");
-            emit_log(1, "[Sing-box] TUN disabled by profile — operating in User-Space Mixed Proxy mode on 127.0.0.1:" +
+        if (!prof.options.tun_enabled || !settings.adapter_enabled) {
+            set_status("TUN Disabled (Mixed Proxy + DPI Active)");
+            emit_log(1, "[Sing-box] Virtual adapter disabled by settings — operating in User-Space Mixed Proxy + DPI mode on 127.0.0.1:" +
                         std::to_string(prof.options.local_proxy_port));
             return false;
         }
 
         if (!is_process_elevated()) {
             set_status("TUN Standby (Needs Admin) — Mixed Proxy Active");
-            emit_log(2, "[Sing-box] Administrator privileges are required to create VIRUS-TUN (wintun.dll). Use File -> Restart as Administrator for full system-wide routing.");
+            emit_log(2, "[Sing-box] Administrator privileges are required to create " + active_adapter_name_ +
+                        " (wintun.dll). Use File -> Restart as Administrator for full system-wide routing.");
             return false;
         }
 
         singbox_exe_ = find_binary(exe_dir, "sing-box.exe");
         std::string wintun = find_binary(exe_dir, "wintun.dll");
         if (singbox_exe_.empty()) {
-            set_status("sing-box.exe not found (Mixed Proxy Mode Active)");
-            emit_log(2, "[Sing-box] sing-box.exe not found in app/bin directory — staying active in Mixed Proxy mode (127.0.0.1:" +
+            set_status("sing-box.exe not found (Mixed Proxy + DPI Active)");
+            emit_log(2, "[Sing-box] sing-box.exe not found in app/bin directory — staying active in Mixed Proxy + DPI mode (127.0.0.1:" +
                         std::to_string(prof.options.local_proxy_port) + ")");
             return false;
         }
 
-        if (!write_config(prof, direct_bypass, adapters)) {
+        if (!write_config(prof, direct_bypass, adapters, settings)) {
             set_status("Config write failed");
             return false;
         }
 
-        emit_log(1, "[Sing-box] Starting user-space gVisor L3 TUN (" + std::string(VIRUS_TUN_NAME) +
-                    ", wintun=" + (wintun.empty() ? "system-search" : "bundled") + ", native .ppx rules=" +
-                    std::to_string(prof.rules.size()) + ", zero custom WFP driver)");
+        emit_log(1, "[Sing-box] Starting user-space " + active_stack_ + " L3 TUN (" + active_adapter_name_ +
+                    ", MTU=" + std::to_string(settings.adapter_mtu) +
+                    ", DPI=" + (settings.dpi_enabled ? "ON" : "OFF") +
+                    ", wintun=" + (wintun.empty() ? "system-search" : "bundled") +
+                    ", rules=" + std::to_string(prof.rules.size()) + ", 0 custom WFP drivers)");
 
         want_running_.store(true, std::memory_order_release);
         if (!spawn_once()) {
@@ -482,7 +579,7 @@ public:
                             if (want_running_.load(std::memory_order_acquire)) spawn_once();
                         } else {
                             set_status("TUN Error (See Output Log) — Mixed Proxy Active");
-                            emit_log(0, "[Sing-box Watchdog] TUN could not stay up after 3 attempts (see [Sing-box] errors above). VIRUS remains active in Mixed Proxy mode.");
+                            emit_log(0, "[Sing-box Watchdog] TUN could not stay up after 3 attempts (see [Sing-box] errors above). VIRUS remains active in Mixed Proxy + DPI mode.");
                             break;
                         }
                     }
@@ -497,12 +594,17 @@ public:
         return true;
     }
 
-    // Fast live reload of Sing-box routing table when .ppx rules or adapters change (no VIRUS or app restart)
-    bool reload(const ProxifierProfile& prof, bool direct_bypass, const std::vector<AdapterInfo>& adapters) {
-        if (!prof.options.tun_enabled || exe_dir_.empty() || !is_process_elevated()) return false;
-        std::string js = generate_singbox_config_json(prof, direct_bypass, adapters);
+    // Fast live reload of Sing-box routing table when .ppx rules, adapter settings, or NICs change
+    bool reload(const ProxifierProfile& prof, bool direct_bypass, const std::vector<AdapterInfo>& adapters,
+                const AppSettings& settings = AppSettings{}) {
+        if (!prof.options.tun_enabled || !settings.adapter_enabled) {
+            if (is_running()) stop();
+            return false;
+        }
+        if (exe_dir_.empty() || !is_process_elevated()) return false;
+        std::string js = generate_singbox_config_json(prof, direct_bypass, adapters, settings);
         if (js == last_config_json_ && is_running()) return true; // No effective TUN config change
-        return start(prof, exe_dir_, direct_bypass, adapters);
+        return start(prof, exe_dir_, direct_bypass, adapters, settings);
     }
 
     void stop() {
@@ -605,7 +707,6 @@ public:
         while (pos < body.size()) {
             size_t obj_start = body.find("{\"id\":\"", pos);
             if (obj_start == std::string::npos) break;
-            // Find matching closing brace for this connection object
             int depth = 0;
             bool in_str = false;
             size_t obj_end = obj_start;
@@ -663,8 +764,9 @@ public:
     }
 
 private:
-    bool write_config(const ProxifierProfile& prof, bool direct_bypass, const std::vector<AdapterInfo>& adapters) {
-        std::string js = generate_singbox_config_json(prof, direct_bypass, adapters);
+    bool write_config(const ProxifierProfile& prof, bool direct_bypass, const std::vector<AdapterInfo>& adapters,
+                      const AppSettings& settings) {
+        std::string js = generate_singbox_config_json(prof, direct_bypass, adapters, settings);
         std::ofstream f(std::filesystem::u8path(config_path_), std::ios::binary | std::ios::trunc);
         if (!f) return false;
         f.write(js.data(), static_cast<std::streamsize>(js.size()));
@@ -700,7 +802,6 @@ private:
             }
         }
 
-        // Capture sing-box stdout/stderr so every error/warning appears live in VIRUS Output log
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
         HANDLE hRead = nullptr, hWrite = nullptr;
         CreatePipe(&hRead, &hWrite, &sa, 0);
@@ -728,7 +829,7 @@ private:
         if (hWrite) CloseHandle(hWrite);
         if (!ok) {
             if (hRead) CloseHandle(hRead);
-            set_status("Spawn Failed (Mixed Proxy Active)");
+            set_status("Spawn Failed (Mixed Proxy + DPI Active)");
             emit_log(0, "[Sing-box] CreateProcess failed (err=" + std::to_string(GetLastError()) + ")");
             return false;
         }
@@ -738,7 +839,7 @@ private:
 
         proc_handle_ = pi.hProcess;
         child_pid_.store(pi.dwProcessId, std::memory_order_release);
-        set_status("Active (TUN VIRUS-TUN + gVisor, PID " + std::to_string(pi.dwProcessId) + ")");
+        set_status("Active (" + active_adapter_name_ + " / " + active_stack_ + ", PID " + std::to_string(pi.dwProcessId) + ")");
         emit_log(1, "[Sing-box] Engine ACTIVE (PID " + std::to_string(pi.dwProcessId) + ", JobObject-guarded, 0 custom kernel drivers)");
 
         if (hRead) {
@@ -750,7 +851,7 @@ private:
                     pending.append(buf, got);
                     size_t nl = 0;
                     while ((nl = pending.find('\n')) != std::string::npos) {
-                        std::string line = pending.substr(0, nl);
+                        std::string line = sb_detail::strip_ansi(pending.substr(0, nl));
                         pending.erase(0, nl + 1);
                         if (!line.empty() && line.back() == '\r') line.pop_back();
                         if (!line.empty()) {
@@ -770,12 +871,20 @@ private:
 
     void terminate_child() {
 #ifdef _WIN32
-        std::lock_guard lk(proc_mu_);
-        if (proc_handle_) {
-            TerminateProcess(proc_handle_, 0);
-            WaitForSingleObject(proc_handle_, 2000);
+        bool had_proc = false;
+        {
+            std::lock_guard lk(proc_mu_);
+            if (proc_handle_) {
+                had_proc = true;
+                TerminateProcess(proc_handle_, 0);
+                WaitForSingleObject(proc_handle_, 2000);
+            }
+            child_pid_.store(0, std::memory_order_release);
         }
-        child_pid_.store(0, std::memory_order_release);
+        // Brief Wintun handle release pause prevents Windows TUN re-creation contention on rapid profile switches
+        if (had_proc) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
 #endif
     }
 
@@ -792,6 +901,8 @@ private:
     std::string singbox_exe_;
     std::string config_path_;
     std::string last_config_json_;
+    std::string active_adapter_name_ = VIRUS_TUN_NAME;
+    std::string active_stack_ = "mixed";
     uint16_t clash_port_ = DEFAULT_SINGBOX_CLASH_PORT;
     std::atomic<bool> want_running_{false};
     std::atomic<uint32_t> child_pid_{0};

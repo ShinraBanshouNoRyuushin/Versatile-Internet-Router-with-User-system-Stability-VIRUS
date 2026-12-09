@@ -33,6 +33,7 @@ FRAMES_DIR.mkdir(parents=True, exist_ok=True)
 
 ECHO_PORT = 18080
 MOCK_SOCKS_PORT = 18081
+MOCK_DPI_PORT = 18082
 VIRUS_PROXY_PORT = 10808
 VIRUS_CTRL_PORT = 19091
 
@@ -131,6 +132,81 @@ def start_mock_socks5():
     threading.Thread(target=loop, daemon=True).start()
     return ls
 
+
+dpi_received_chunks = []
+dpi_lock = threading.Lock()
+
+def handle_mock_dpi(conn):
+    try:
+        conn.settimeout(2.0)
+        chunks = []
+        total = 0
+        while total < 2100:
+            try:
+                d = conn.recv(4096)
+                if not d:
+                    break
+                chunks.append(d)
+                total += len(d)
+            except socket.timeout:
+                break
+        with dpi_lock:
+            dpi_received_chunks.append(chunks)
+        conn.sendall(b"DPI_OK:" + str(len(chunks)).encode() + b":" + str(total).encode())
+    except Exception:
+        pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+def start_mock_dpi():
+    ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ls.bind(("127.0.0.1", MOCK_DPI_PORT))
+    ls.listen(16)
+    def loop():
+        while True:
+            try:
+                c, _ = ls.accept()
+                threading.Thread(target=handle_mock_dpi, args=(c,), daemon=True).start()
+            except Exception:
+                break
+    threading.Thread(target=loop, daemon=True).start()
+    return ls
+
+def build_pq_client_hello(sni_host="dpi-test.example.org"):
+    sni_b = sni_host.encode("ascii")
+    list_len = 3 + len(sni_b)
+    ext_len = 2 + list_len
+    sni_ext = struct.pack("!HHH B H", 0x0000, ext_len, list_len, 0x00, len(sni_b)) + sni_b
+    pq_ext = struct.pack("!HH", 0x0033, 2048) + (b"\xAB" * 2048)
+    exts = sni_ext + pq_ext
+    body = b"\x03\x03" + (b"\x11" * 32) + b"\x00" + b"\x00\x02\x13\x01" + b"\x01\x00" + struct.pack("!H", len(exts)) + exts
+    bl = len(body)
+    hs_pkt = bytes([0x01, (bl >> 16) & 0xFF, (bl >> 8) & 0xFF, bl & 0xFF]) + body
+    return struct.pack("!BHH", 0x16, 0x0301, len(hs_pkt)) + hs_pkt
+
+def send_tls_via_virus_dpi(sni_host="dpi-test.example.org", timeout=6):
+    s = socket.create_connection(("127.0.0.1", VIRUS_PROXY_PORT), timeout=timeout)
+    s.settimeout(timeout)
+    try:
+        s.sendall(b"\x05\x01\x00")
+        if s.recv(2) != b"\x05\x00":
+            return False, "greeting_fail"
+        ip_b = socket.inet_aton("127.0.0.1")
+        s.sendall(b"\x05\x01\x00\x01" + ip_b + struct.pack("!H", MOCK_DPI_PORT))
+        rep = s.recv(10)
+        if len(rep) < 2 or rep[1] != 0x00:
+            return False, "connect_fail"
+        hello = build_pq_client_hello(sni_host)
+        s.sendall(hello)
+        resp = s.recv(128).decode(errors="replace")
+        return resp.startswith("DPI_OK:"), resp
+    finally:
+        s.close()
+
 def http_via_virus_proxy(path="/ping", timeout=6):
     s = socket.create_connection(("127.0.0.1", VIRUS_PROXY_PORT), timeout=timeout)
     s.settimeout(timeout)
@@ -211,6 +287,7 @@ def main():
     report = {"checks": {}, "passed": False}
     echo_srv = start_echo_server()
     socks_srv = start_mock_socks5()
+    dpi_srv = start_mock_dpi()
 
     exe_path = Path("VIRUS.exe").resolve()
     assert exe_path.exists(), "VIRUS.exe missing!"
@@ -277,9 +354,10 @@ def main():
         ini_ok = os.path.exists("virus_settings.ini") and "last_profile_path=" in open("virus_settings.ini", "r", encoding="utf-8", errors="ignore").read()
         log_text = open("virus_live.log", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("virus_live.log") else ""
         log_lines = [ln for ln in log_text.splitlines() if ln.strip()]
-        log_ok = len(log_lines) >= 2 and "VIRUS v1.1.0 started" in log_text
+        ansi_clean = ("\x1b[" not in log_text)
+        log_ok = len(log_lines) >= 2 and ("VIRUS v1.2.0 started" in log_text) and ansi_clean
         sb_cfg_text = open("singbox_runtime.json", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("singbox_runtime.json") else ""
-        sb_cfg_ok = ('"action": "sniff"' in sb_cfg_text) and ('"interface_name": "VIRUS-TUN"' in sb_cfg_text)
+        sb_cfg_ok = ('"action": "sniff"' in sb_cfg_text) and ('"interface_name": "VIRUS-TUN"' in sb_cfg_text) and ('"disable_color": true' in sb_cfg_text) and ('"tag": "virus-dpi"' in sb_cfg_text) and ('"stack": "mixed"' in sb_cfg_text)
         report["checks"]["persistence_and_logging"] = {
             "virus_settings_ini_ok": ini_ok,
             "virus_live_log_lines": len(log_lines),
@@ -297,6 +375,23 @@ def main():
         socks_before = socks5_hits
         ok_a, _ = http_via_virus_proxy("/phase-a-direct")
         assert ok_a and socks5_hits == socks_before, f"Phase A Direct failed: ok={ok_a}, socks={socks5_hits}"
+
+        # Check 1c: Live GreenDPI Circumvention (default ON) — 2.2 KB PQ ML-KEM ClientHello SNI split
+        ok_dpi, dpi_resp = send_tls_via_virus_dpi("dpi-test.example.org")
+        time.sleep(0.3)
+        st_dpi = ctrl_api("/api/status")
+        dpi_splits = st_dpi.get("dpi_splits", 0)
+        dpi_pass = ok_dpi and st_dpi.get("dpi_enabled") is True and st_dpi.get("doh_enabled") is True and dpi_splits >= 1
+        report["checks"]["greendpi_sni_split_default_on"] = {
+            "pass": dpi_pass,
+            "dpi_enabled": st_dpi.get("dpi_enabled"),
+            "doh_enabled": st_dpi.get("doh_enabled"),
+            "dpi_splits": dpi_splits,
+            "mock_dpi_reply": dpi_resp,
+            "adapter_stack": st_dpi.get("adapter_stack"),
+        }
+        print(f"[LBBDSA] GreenDPI Live SNI Split: pass={dpi_pass} splits={dpi_splits} reply={dpi_resp}")
+        assert dpi_pass, f"GreenDPI live verification failed: {report['checks']['greendpi_sni_split_default_on']}"
 
         ppx_proxy = f"""<?xml version="1.0" encoding="UTF-8"?>
 <ProxifierProfile version="102" platform="Windows" product_id="0" product_minver="400">
@@ -390,7 +485,7 @@ def main():
 
         for cmd_id, cls_name, label in [
             (1101, "VIRUS_ProxyServersDlg", "04_dlg_proxy_servers"),
-            (1102, "VIRUS_RulesDlg",        "05_dlg_proxification_rules"),
+            (1108, "VIRUS_AdapterDpiDlg",   "05_dlg_adapter_dpi_settings"),
             (1103, "VIRUS_NameResDlg",      "06_dlg_name_resolution"),
         ]:
             user32.PostMessageW(hwnd_main, WM_COMMAND, cmd_id, 0)
@@ -405,6 +500,54 @@ def main():
             snap(dlg, label, repeat=5)
             user32.PostMessageW(dlg, 0x0010, 0, 0)
             time.sleep(0.5)
+
+        # Open Proxification Rules -> Add Rule -> verify VIRUS-TUN is listed in Action dropdown!
+        user32.PostMessageW(hwnd_main, WM_COMMAND, 1102, 0)
+        dlg_rules = 0
+        for _ in range(25):
+            time.sleep(0.2)
+            dlg_rules = find_window_by_class("VIRUS_RulesDlg")
+            if dlg_rules:
+                break
+        assert dlg_rules, "VIRUS_RulesDlg did not open"
+        time.sleep(0.4)
+        snap(dlg_rules, "07_dlg_proxification_rules", repeat=5)
+
+        user32.PostMessageW(dlg_rules, WM_COMMAND, 6001, 0)  # Click Add...
+        dlg_re = 0
+        for _ in range(25):
+            time.sleep(0.2)
+            dlg_re = find_window_by_class("VIRUS_RuleEditDlg")
+            if dlg_re:
+                break
+        assert dlg_re, "VIRUS_RuleEditDlg did not open"
+        time.sleep(0.4)
+        cb_hwnd = user32.GetDlgItem(dlg_re, 5005)
+        CB_GETCOUNT = 0x0146
+        CB_GETLBTEXT = 0x0148
+        CB_SHOWDROPDOWN = 0x014F
+        cb_cnt = user32.SendMessageW(cb_hwnd, CB_GETCOUNT, 0, 0) if cb_hwnd else 0
+        cb_items = []
+        for idx in range(cb_cnt):
+            buf = ctypes.create_unicode_buffer(256)
+            user32.SendMessageW(cb_hwnd, CB_GETLBTEXT, idx, ctypes.byref(buf))
+            cb_items.append(buf.value)
+        virus_adapter_in_rules = any("VIRUS-TUN" in item for item in cb_items)
+        report["checks"]["virus_adapter_visible_in_rules"] = {
+            "pass": virus_adapter_in_rules,
+            "dropdown_count": cb_cnt,
+            "dropdown_items": cb_items
+        }
+        print(f"[LBBDSA] VIRUS Adapter in Rules Dropdown: pass={virus_adapter_in_rules} items={cb_items}")
+        if cb_hwnd:
+            user32.SendMessageW(cb_hwnd, CB_SHOWDROPDOWN, 1, 0)
+            time.sleep(0.3)
+        snap(dlg_re, "08_dlg_rule_edit_virus_adapter", repeat=5)
+        user32.PostMessageW(dlg_re, 0x0010, 0, 0)
+        time.sleep(0.4)
+        user32.PostMessageW(dlg_rules, 0x0010, 0, 0)
+        time.sleep(0.4)
+        assert virus_adapter_in_rules, f"VIRUS-TUN missing from Rules Action dropdown! items={cb_items}"
 
         mp4_path = OUT_DIR / "virus_lbbdsa_walkthrough.mp4"
         import imageio_ffmpeg
@@ -433,6 +576,7 @@ def main():
         subprocess.run(["taskkill", "/F", "/T", "/IM", "sing-box.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         echo_srv.shutdown()
         socks_srv.close()
+        dpi_srv.close()
 
     time.sleep(1.0)
     rem = subprocess.check_output(

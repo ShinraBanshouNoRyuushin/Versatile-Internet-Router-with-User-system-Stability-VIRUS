@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""
+VIRUS v1.0.0 — Live Windows VM LBBDSA Verification & Video-First Capture Harness
+Runs inside GitHub Actions `windows-latest` with Administrator privileges:
+  1. Mock HTTP Echo Server + Mock Upstream SOCKS5 Server
+  2. Launches VIRUS.exe with real sing-box.exe v1.14.8 + signed wintun.dll (VIRUS-TUN)
+  3. Verifies real virtual adapter (VIRUS-TUN) + 0 custom WFP kernel drivers
+  4. Verifies live ZERO-RESTART hot-shift: Direct -> SOCKS5 Proxy -> Direct Bypass -> Active -> Block -> Direct
+  5. Runs 40-connection burst + samples real Win32 PrivateUsage/WorkingSet/Handles/GDI/USER stability
+  6. Captures continuous MP4 video walkthrough (ffmpeg, uniform 1200x780 canvas) + native full-res PNGs
+  7. Strict zero-orphan teardown (WM_CLOSE + taskkill /F /T + 0 lingering process assertion)
+"""
+
+import ctypes
+import ctypes.wintypes as wt
+import http.server
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+OUT_DIR = Path("lbbdsa_evidence")
+FRAMES_DIR = OUT_DIR / "frames"
+OUT_DIR.mkdir(parents=True, exist_ok=True)
+FRAMES_DIR.mkdir(parents=True, exist_ok=True)
+
+ECHO_PORT = 18080
+MOCK_SOCKS_PORT = 18081
+VIRUS_PROXY_PORT = 10808
+VIRUS_CTRL_PORT = 19091
+
+echo_hits = 0
+echo_lock = threading.Lock()
+
+class EchoHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        global echo_hits
+        with echo_lock:
+            echo_hits += 1
+            n = echo_hits
+        body = json.dumps({"ok": True, "hit": n, "path": self.path}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+
+def start_echo_server():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", ECHO_PORT), EchoHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+socks5_hits = 0
+socks5_lock = threading.Lock()
+
+def handle_mock_socks5(conn):
+    global socks5_hits
+    try:
+        hdr = conn.recv(2)
+        if len(hdr) < 2 or hdr[0] != 5:
+            return
+        if hdr[1]:
+            conn.recv(hdr[1])
+        conn.sendall(b"\x05\x00")
+        req = conn.recv(4)
+        if len(req) < 4 or req[0] != 5 or req[1] != 1:
+            return
+        atyp = req[3]
+        if atyp == 1:
+            host = socket.inet_ntoa(conn.recv(4))
+        elif atyp == 3:
+            dlen = conn.recv(1)[0]
+            host = conn.recv(dlen).decode()
+        else:
+            return
+        port = struct.unpack("!H", conn.recv(2))[0]
+        with socks5_lock:
+            socks5_hits += 1
+        remote = socket.create_connection((host, port), timeout=5)
+        conn.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+
+        def pipe(a, b):
+            try:
+                while True:
+                    d = a.recv(8192)
+                    if not d:
+                        break
+                    b.sendall(d)
+            except Exception:
+                pass
+            finally:
+                try:
+                    b.shutdown(socket.SHUT_WR)
+                except Exception:
+                    pass
+
+        t1 = threading.Thread(target=pipe, args=(conn, remote), daemon=True)
+        t2 = threading.Thread(target=pipe, args=(remote, conn), daemon=True)
+        t1.start(); t2.start()
+        t1.join(timeout=5); t2.join(timeout=5)
+        remote.close()
+    except Exception:
+        pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+def start_mock_socks5():
+    ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ls.bind(("127.0.0.1", MOCK_SOCKS_PORT))
+    ls.listen(64)
+    def loop():
+        while True:
+            try:
+                c, _ = ls.accept()
+                threading.Thread(target=handle_mock_socks5, args=(c,), daemon=True).start()
+            except Exception:
+                break
+    threading.Thread(target=loop, daemon=True).start()
+    return ls
+
+def http_via_virus_proxy(path="/ping", timeout=6):
+    s = socket.create_connection(("127.0.0.1", VIRUS_PROXY_PORT), timeout=timeout)
+    s.settimeout(timeout)
+    try:
+        s.sendall(b"\x05\x01\x00")
+        if s.recv(2) != b"\x05\x00":
+            return False, "socks5_greeting_fail"
+        ip_b = socket.inet_aton("127.0.0.1")
+        s.sendall(b"\x05\x01\x00\x01" + ip_b + struct.pack("!H", ECHO_PORT))
+        rep = s.recv(10)
+        if len(rep) < 2 or rep[1] != 0x00:
+            return False, f"socks5_rep_{rep[1] if len(rep) >= 2 else -1}"
+        req = f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{ECHO_PORT}\r\nConnection: close\r\n\r\n".encode()
+        s.sendall(req)
+        chunks = []
+        while True:
+            d = s.recv(4096)
+            if not d:
+                break
+            chunks.append(d)
+        raw = b"".join(chunks).decode(errors="replace")
+        return ("200 OK" in raw and '"ok": true' in raw), raw[:120]
+    finally:
+        s.close()
+
+def ctrl_api(path, method="GET", body=None):
+    data = body.encode("utf-8") if isinstance(body, str) else body
+    req = urllib.request.Request(f"http://127.0.0.1:{VIRUS_CTRL_PORT}{path}", data=data, method=method)
+    with urllib.request.urlopen(req, timeout=8) as r:
+        return json.loads(r.read().decode())
+
+user32 = ctypes.windll.user32
+gdi32 = ctypes.windll.gdi32
+PW_RENDERFULLCONTENT = 2
+
+class BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
+        ("biPlanes", wt.WORD), ("biBitCount", wt.WORD), ("biCompression", wt.DWORD),
+        ("biSizeImage", wt.DWORD), ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG),
+        ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD),
+    ]
+
+class BITMAPINFO(ctypes.Structure):
+    _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", wt.DWORD * 3)]
+
+def capture_hwnd_image(hwnd):
+    from PIL import Image
+    rc = wt.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rc))
+    w, h = rc.right - rc.left, rc.bottom - rc.top
+    if w <= 0 or h <= 0:
+        return None
+    hdc_win = user32.GetWindowDC(hwnd)
+    hdc_mem = gdi32.CreateCompatibleDC(hdc_win)
+    hbmp = gdi32.CreateCompatibleBitmap(hdc_win, w, h)
+    old = gdi32.SelectObject(hdc_mem, hbmp)
+    user32.PrintWindow(hwnd, hdc_mem, PW_RENDERFULLCONTENT)
+    bmi = BITMAPINFO()
+    bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+    bmi.bmiHeader.biWidth = w
+    bmi.bmiHeader.biHeight = -h
+    bmi.bmiHeader.biPlanes = 1
+    bmi.bmiHeader.biBitCount = 32
+    buf = ctypes.create_string_buffer(w * h * 4)
+    gdi32.GetDIBits(hdc_mem, hbmp, 0, h, buf, ctypes.byref(bmi), 0)
+    gdi32.SelectObject(hdc_mem, old)
+    gdi32.DeleteObject(hbmp)
+    gdi32.DeleteDC(hdc_mem)
+    user32.ReleaseDC(hwnd, hdc_win)
+    return Image.frombuffer("RGBA", (w, h), buf, "raw", "BGRA", 0, 1).convert("RGB")
+
+def find_window_by_class(cls_name):
+    return user32.FindWindowW(cls_name, None)
+
+def main():
+    from PIL import Image
+    report = {"checks": {}, "passed": False}
+    echo_srv = start_echo_server()
+    socks_srv = start_mock_socks5()
+
+    exe_path = Path("VIRUS.exe").resolve()
+    assert exe_path.exists(), "VIRUS.exe missing!"
+
+    proc = subprocess.Popen([str(exe_path)], cwd=str(exe_path.parent))
+    frame_idx = 0
+    CANVAS_W, CANVAS_H = 1220, 800
+
+    def snap(hwnd, label, repeat=4):
+        nonlocal frame_idx
+        if not hwnd:
+            return False
+        img = capture_hwnd_image(hwnd)
+        if img is None:
+            return False
+        img.save(OUT_DIR / f"{label}.png")
+        canvas = Image.new("RGB", (CANVAS_W, CANVAS_H), (26, 31, 40))
+        paste_img = img.copy()
+        paste_img.thumbnail((CANVAS_W - 20, CANVAS_H - 20))
+        ox = (CANVAS_W - paste_img.width) // 2
+        oy = (CANVAS_H - paste_img.height) // 2
+        canvas.paste(paste_img, (ox, oy))
+        for _ in range(repeat):
+            frame_idx += 1
+            canvas.save(FRAMES_DIR / f"frame_{frame_idx:04d}.png")
+        return True
+
+    try:
+        status = None
+        for _ in range(30):
+            try:
+                status = ctrl_api("/api/status")
+                break
+            except Exception:
+                time.sleep(0.5)
+        assert status is not None, "VIRUS control API did not start"
+        time.sleep(2.5)
+
+        status = ctrl_api("/api/status")
+        report["initial_status"] = status
+        hwnd_main = find_window_by_class("VIRUS_MainWindowClass")
+        assert hwnd_main, "Main VIRUS window not found"
+
+        # Check 1: Virtual Adapter & 0 Custom WFP Kernel Drivers
+        ps_adapters = subprocess.check_output(
+            ["powershell", "-NoProfile", "-Command",
+             "Get-NetAdapter | Select-Object Name,InterfaceDescription,Status,LinkSpeed | ConvertTo-Json"],
+            text=True
+        )
+        adapters_data = json.loads(ps_adapters)
+        if isinstance(adapters_data, dict):
+            adapters_data = [adapters_data]
+        tun_found = any("VIRUS-TUN" in (a.get("Name") or "") for a in adapters_data)
+        report["checks"]["virtual_adapter_virus_tun"] = {
+            "pass": tun_found and status.get("singbox_running") is True,
+            "singbox_pid": status.get("singbox_pid"),
+            "adapters": adapters_data
+        }
+        report["checks"]["zero_wfp_kernel_driver"] = {
+            "pass": status.get("zero_wfp_kernel_driver") is True
+        }
+
+        # Check 1b: Persistent settings (virus_settings.ini), live log (virus_live.log), and native Sing-box config
+        ini_ok = os.path.exists("virus_settings.ini") and "last_profile_path=" in open("virus_settings.ini", "r", encoding="utf-8", errors="ignore").read()
+        log_text = open("virus_live.log", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("virus_live.log") else ""
+        log_lines = [ln for ln in log_text.splitlines() if ln.strip()]
+        log_ok = len(log_lines) >= 2 and "VIRUS v1.1.0 started" in log_text
+        sb_cfg_text = open("singbox_runtime.json", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("singbox_runtime.json") else ""
+        sb_cfg_ok = ('"action": "sniff"' in sb_cfg_text) and ('"interface_name": "VIRUS-TUN"' in sb_cfg_text)
+        report["checks"]["persistence_and_logging"] = {
+            "virus_settings_ini_ok": ini_ok,
+            "virus_live_log_lines": len(log_lines),
+            "virus_live_log_ok": log_ok,
+            "singbox_native_config_ok": sb_cfg_ok,
+            "pass": ini_ok and log_ok and sb_cfg_ok,
+        }
+        print(f"[LBBDSA] Persistence & Logging: ini={ini_ok} log={log_ok} ({len(log_lines)} lines) sb_cfg={sb_cfg_ok}")
+        assert ini_ok and log_ok and sb_cfg_ok, f"Persistence/logging check failed! ini={ini_ok} log={log_ok} sb_cfg={sb_cfg_ok}"
+
+        # Check 2: Zero-Restart Hot-Shift (Direct -> Proxy -> Direct Bypass -> Active -> Block -> Direct)
+        pid_before = proc.pid
+        sb_pid_before = status.get("singbox_pid")
+
+        socks_before = socks5_hits
+        ok_a, _ = http_via_virus_proxy("/phase-a-direct")
+        assert ok_a and socks5_hits == socks_before, f"Phase A Direct failed: ok={ok_a}, socks={socks5_hits}"
+
+        ppx_proxy = f"""<?xml version="1.0" encoding="UTF-8"?>
+<ProxifierProfile version="102" platform="Windows" product_id="0" product_minver="400">
+  <Options>
+    <HandleDirectConnections enabled="true"/>
+    <ConnectionLoopDetection enabled="true"/>
+    <VirusExtensions tun_enabled="true" local_proxy_port="{VIRUS_PROXY_PORT}" singbox_clash_port="19090" auto_failover_to_direct="false"/>
+  </Options>
+  <ProxyList>
+    <Proxy id="100" type="SOCKS5">
+      <Address>127.0.0.1</Address>
+      <Port>{MOCK_SOCKS_PORT}</Port>
+      <Label>MockUpstream</Label>
+    </Proxy>
+  </ProxyList>
+  <ChainList/>
+  <RuleList>
+    <Rule enabled="true">
+      <Name>Echo via SOCKS5</Name>
+      <Targets>127.0.0.1</Targets>
+      <Ports>{ECHO_PORT}</Ports>
+      <Action type="Proxy">100</Action>
+    </Rule>
+    <Rule enabled="true">
+      <Name>Default</Name>
+      <Action type="Direct"/>
+    </Rule>
+  </RuleList>
+</ProxifierProfile>"""
+        res_b = ctrl_api("/api/profile", "POST", ppx_proxy)
+        assert res_b.get("ok"), "Hot profile update failed"
+        for k in range(3):
+            ok_b, msg_b = http_via_virus_proxy(f"/phase-b-proxy-{k}")
+            assert ok_b, f"Phase B Proxy failed: {msg_b}"
+        assert socks5_hits >= socks_before + 3, f"Traffic did not shift to SOCKS5! hits={socks5_hits}"
+
+        time.sleep(1.2)
+        snap(hwnd_main, "01_main_active_routing", repeat=6)
+
+        ctrl_api("/api/bypass/on", "POST", "")
+        time.sleep(0.8)
+        snap(hwnd_main, "02_main_direct_bypass", repeat=5)
+        socks_mid = socks5_hits
+        ok_c1, _ = http_via_virus_proxy("/phase-c-bypass-on")
+        assert ok_c1 and socks5_hits == socks_mid, "Bypass ON did not shift to Direct!"
+
+        ctrl_api("/api/bypass/off", "POST", "")
+        ok_c2, _ = http_via_virus_proxy("/phase-c-bypass-off")
+        assert ok_c2 and socks5_hits == socks_mid + 1, "Bypass OFF did not shift back to SOCKS5!"
+
+        ppx_block = ppx_proxy.replace('<Action type="Proxy">100</Action>', '<Action type="Block"/>')
+        ctrl_api("/api/profile", "POST", ppx_block)
+        ok_d, msg_d = http_via_virus_proxy("/phase-d-block")
+        assert not ok_d, f"Block rule failed to block! {msg_d}"
+
+        ctrl_api("/api/profile", "POST", ppx_proxy)
+        pre_burst = ctrl_api("/api/status")
+        burst_ok = 0
+        burst_lock = threading.Lock()
+        def worker(idx):
+            nonlocal burst_ok
+            ok, _ = http_via_virus_proxy(f"/burst-{idx}")
+            if ok:
+                with burst_lock:
+                    burst_ok += 1
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(40)]
+        for t in threads: t.start()
+        for t in threads: t.join(timeout=15)
+        time.sleep(1.5)
+        post_burst = ctrl_api("/api/status")
+
+        assert proc.pid == pid_before and post_burst.get("singbox_pid") == sb_pid_before, "Process restarted during hot-shift!"
+        report["checks"]["zero_restart_hot_shift"] = {
+            "pass": True,
+            "socks5_hits": socks5_hits,
+            "virus_pid_unchanged": proc.pid == pid_before,
+            "singbox_pid_unchanged": post_burst.get("singbox_pid") == sb_pid_before,
+            "rule_generation": post_burst.get("rule_generation")
+        }
+        report["checks"]["burst_and_stability"] = {
+            "pass": burst_ok == 40 and (post_burst["gdi_objects"] - pre_burst["gdi_objects"]) <= 8 and (post_burst["user_objects"] - pre_burst["user_objects"]) <= 8,
+            "burst_ok": burst_ok,
+            "pre_burst": {k: pre_burst[k] for k in ("private_mb", "working_set_mb", "handles", "gdi_objects", "user_objects")},
+            "post_burst": {k: post_burst[k] for k in ("private_mb", "working_set_mb", "handles", "gdi_objects", "user_objects")}
+        }
+
+        WM_COMMAND = 0x0111
+        user32.PostMessageW(hwnd_main, WM_COMMAND, 1301, 0)
+        time.sleep(1.0)
+        snap(hwnd_main, "03_main_adapters_tab", repeat=6)
+
+        for cmd_id, cls_name, label in [
+            (1101, "VIRUS_ProxyServersDlg", "04_dlg_proxy_servers"),
+            (1102, "VIRUS_RulesDlg",        "05_dlg_proxification_rules"),
+            (1103, "VIRUS_NameResDlg",      "06_dlg_name_resolution"),
+        ]:
+            user32.PostMessageW(hwnd_main, WM_COMMAND, cmd_id, 0)
+            dlg = 0
+            for _ in range(25):
+                time.sleep(0.2)
+                dlg = find_window_by_class(cls_name)
+                if dlg:
+                    break
+            assert dlg, f"Dialog {cls_name} did not open"
+            time.sleep(0.5)
+            snap(dlg, label, repeat=5)
+            user32.PostMessageW(dlg, 0x0010, 0, 0)
+            time.sleep(0.5)
+
+        mp4_path = OUT_DIR / "virus_lbbdsa_walkthrough.mp4"
+        import imageio_ffmpeg
+        ffmpeg_exe = shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
+        subprocess.run([
+            ffmpeg_exe, "-y", "-framerate", "2",
+            "-i", str(FRAMES_DIR / "frame_%04d.png"),
+            "-vf", "format=yuv420p",
+            "-c:v", "libx264", "-crf", "20", "-movflags", "+faststart",
+            str(mp4_path)
+        ], check=True)
+        shutil.rmtree(FRAMES_DIR, ignore_errors=True)
+        report["checks"]["video_first_evidence"] = {
+            "pass": mp4_path.exists() and mp4_path.stat().st_size > 10000,
+            "mp4_bytes": mp4_path.stat().st_size if mp4_path.exists() else 0
+        }
+
+        user32.PostMessageW(hwnd_main, 0x0010, 0, 0)
+        try:
+            proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+    finally:
+        subprocess.run(["taskkill", "/F", "/T", "/IM", "VIRUS.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["taskkill", "/F", "/T", "/IM", "sing-box.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        echo_srv.shutdown()
+        socks_srv.close()
+
+    time.sleep(1.0)
+    rem = subprocess.check_output(
+        ["powershell", "-NoProfile", "-Command",
+         "@(Get-Process -Name VIRUS,sing-box -ErrorAction SilentlyContinue).Count"],
+        text=True
+    ).strip()
+    report["checks"]["zero_orphan_teardown"] = {"pass": rem == "0", "remaining_processes": int(rem or "0")}
+    report["passed"] = all(c.get("pass") for c in report["checks"].values())
+
+    (OUT_DIR / "lbbdsa_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    if not report["passed"]:
+        sys.exit(1)
+
+if __name__ == "__main__":
+    main()

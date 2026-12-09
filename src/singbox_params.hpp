@@ -46,11 +46,11 @@ inline const std::vector<SingboxParamMeta>& all_singbox_params() {
     static const std::vector<SingboxParamMeta> kParams = {
         // ==================== TAB 0: LOG ====================
         {
-            "log.disabled", 0, "Disable Logging", "log.disabled", SbCtrlType::BOOL, "", "false",
-            "Turns off all sing-box engine logging completely.",
-            "Stops sing-box from emitting any stdout/stderr log lines or writing to a log file.",
-            "Enable only for minimal overhead when debugging is not needed; keep OFF to see routing diagnostics in VIRUS Output.",
-            "false (or true to silence all logs)",
+            "log.enabled", 0, "Enable Logging", "log.disabled (inverted)", SbCtrlType::BOOL, "", "true",
+            "Enables sing-box engine logging (sets JSON log.disabled = false when checked, true when unchecked).",
+            "When checked, sing-box writes diagnostic logs to Log Output File (if set) AND streams live into VIRUS Output.",
+            "Keep ON (checked) to inspect routing, DNS, and TUN diagnostics; uncheck only to silence all sing-box logs.",
+            "true (enabled -> JSON log.disabled=false) | false (silenced -> JSON log.disabled=true)",
             "All platforms (Windows/Linux/macOS)."
         },
         {
@@ -144,11 +144,11 @@ inline const std::vector<SingboxParamMeta>& all_singbox_params() {
             "All platforms (requires auto_route=true)."
         },
         {
-            "tun.route_exclude_address", 1, "Exclude Route CIDRs", "inbounds[tun].route_exclude_address", SbCtrlType::TEXT, "", "127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16",
-            "Comma-separated IP CIDRs bypassed from TUN routing at the OS routing-table level.",
-            "Keeps loopback, LAN devices, routers, and link-local addresses completely direct without ever entering VIRUS-TUN.",
-            "Add corporate or game-server subnets here if you want them to bypass VIRUS-TUN entirely.",
-            "127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16",
+            "tun.route_exclude_address", 1, "Exclude Route CIDRs", "inbounds[tun].route_exclude_address", SbCtrlType::TEXT, "", "127.0.0.0/8, 192.168.0.0/16, 169.254.0.0/16",
+            "Comma-separated IP CIDRs bypassed from TUN routing at the OS routing-table level (auto-sanitized against TUN subnet overlap).",
+            "Keeps loopback, LAN devices, routers, and link-local addresses direct without ever excluding VIRUS-TUN's own 172.19.0.1/30 subnet or DNS peer IP.",
+            "Add corporate or game-server subnets here; VIRUS automatically strips any CIDR that overlaps tun.address_ipv4 so DNS never blackholes.",
+            "127.0.0.0/8, 192.168.0.0/16, 169.254.0.0/16",
             "All platforms (requires auto_route=true)."
         },
         {

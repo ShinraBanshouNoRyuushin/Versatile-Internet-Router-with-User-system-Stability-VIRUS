@@ -20,6 +20,7 @@ struct AppSettings {
     std::string log_file_path;
     bool direct_bypass = false;
     bool always_on_top = false;
+    std::string privilege_level = "admin"; // "admin" | "system" | "trustedinstaller"
     int active_right_tab = 0;
     int win_x = -1;
     int win_y = -1;
@@ -37,7 +38,7 @@ struct AppSettings {
     bool adapter_auto_route = true;
     bool adapter_strict_route = false;
     bool adapter_sniff = true;
-    std::string adapter_exclude_cidrs = "127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16";
+    std::string adapter_exclude_cidrs = "127.0.0.0/8, 192.168.0.0/16, 169.254.0.0/16";
 
     // --- Built-In DPI Circumvention Settings (Merged from GreenDPI-Circumvention, ON by default) ---
     bool dpi_enabled = true;
@@ -140,6 +141,32 @@ inline std::string sanitize_stack(std::string s) {
     return "mixed";
 }
 
+inline std::string sanitize_privilege_level(std::string s) {
+    s = trim(s);
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (s == "system" || s == "sys") return "system";
+    if (s == "trustedinstaller" || s == "ti" || s == "trusted_installer") return "trustedinstaller";
+    return "admin";
+}
+
+inline std::string strip_legacy_overlapping_exclude(const std::string& csv) {
+    std::vector<std::string> kept;
+    std::stringstream ss(csv);
+    std::string tok;
+    while (std::getline(ss, tok, ',')) {
+        std::string t = trim(tok);
+        if (t.empty() || t == "172.16.0.0/12") continue;
+        kept.push_back(t);
+    }
+    if (kept.empty()) return "127.0.0.0/8, 192.168.0.0/16, 169.254.0.0/16";
+    std::string out;
+    for (size_t i = 0; i < kept.size(); ++i) {
+        if (i) out += ", ";
+        out += kept[i];
+    }
+    return out;
+}
+
 } // namespace settings_detail
 
 inline std::string get_settings_path(const std::string& exe_dir) {
@@ -151,6 +178,9 @@ inline bool load_app_settings(const std::string& exe_dir, AppSettings& out) {
     if (!f) return false;
     std::string line;
     bool had_sb_section = false;
+    bool had_sb_log_enabled = false;
+    bool had_legacy_log_disabled = false;
+    bool legacy_log_disabled_val = false;
     while (std::getline(f, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         line = settings_detail::trim(line);
@@ -165,6 +195,13 @@ inline bool load_app_settings(const std::string& exe_dir, AppSettings& out) {
         std::string v = settings_detail::trim(line.substr(eq + 1));
         if (k.rfind("sb_", 0) == 0) {
             std::string sbk = k.substr(3);
+            if (sbk == "log.disabled") {
+                had_legacy_log_disabled = true;
+                legacy_log_disabled_val = settings_detail::parse_bool(v, false);
+                had_sb_section = true;
+                continue;
+            }
+            if (sbk == "log.enabled") had_sb_log_enabled = true;
             if (find_singbox_param(sbk)) {
                 out.sb_params[sbk] = v;
                 had_sb_section = true;
@@ -177,6 +214,7 @@ inline bool load_app_settings(const std::string& exe_dir, AppSettings& out) {
         else if (k == "log_file_path") out.log_file_path = v;
         else if (k == "direct_bypass") out.direct_bypass = settings_detail::parse_bool(v, false);
         else if (k == "always_on_top") out.always_on_top = settings_detail::parse_bool(v, false);
+        else if (k == "privilege_level") out.privilege_level = settings_detail::sanitize_privilege_level(v);
         else if (k == "active_right_tab") out.active_right_tab = std::clamp(settings_detail::parse_int(v, 0), 0, 1);
         else if (k == "win_x") out.win_x = settings_detail::parse_int(v, -1);
         else if (k == "win_y") out.win_y = settings_detail::parse_int(v, -1);
@@ -204,6 +242,23 @@ inline bool load_app_settings(const std::string& exe_dir, AppSettings& out) {
         else if (k == "doh_primary" && !v.empty()) out.doh_primary = v;
         else if (k == "doh_fallback" && !v.empty()) out.doh_fallback = v;
     }
+    // Auto-migrate legacy v1.4.0 inverted sb_log.disabled -> positive sb_log.enabled (#29)
+    if (!had_sb_log_enabled && had_legacy_log_disabled) {
+        std::string lo = out.get_sb("log.output");
+        if (!lo.empty()) {
+            out.sb_params["log.enabled"] = "true";
+        } else {
+            out.sb_params["log.enabled"] = legacy_log_disabled_val ? "false" : "true";
+        }
+    }
+    // Auto-migrate legacy 172.16.0.0/12 exclusion that overlapped VIRUS-TUN 172.19.0.1/30 (#27)
+    if (out.adapter_exclude_cidrs.find("172.16.0.0/12") != std::string::npos) {
+        out.adapter_exclude_cidrs = settings_detail::strip_legacy_overlapping_exclude(out.adapter_exclude_cidrs);
+    }
+    if (out.sb_params.count("tun.route_exclude_address") &&
+        out.sb_params["tun.route_exclude_address"].find("172.16.0.0/12") != std::string::npos) {
+        out.sb_params["tun.route_exclude_address"] = settings_detail::strip_legacy_overlapping_exclude(out.sb_params["tun.route_exclude_address"]);
+    }
     if (!had_sb_section) {
         out.sync_adapter_to_sb_params();
     } else {
@@ -226,6 +281,7 @@ inline bool save_app_settings(const std::string& exe_dir, const AppSettings& s) 
           << "log_file_path=" << s.log_file_path << "\n"
           << "direct_bypass=" << (s.direct_bypass ? "true" : "false") << "\n"
           << "always_on_top=" << (s.always_on_top ? "true" : "false") << "\n"
+          << "privilege_level=" << settings_detail::sanitize_privilege_level(s.privilege_level) << "\n"
           << "active_right_tab=" << s.active_right_tab << "\n"
           << "win_x=" << s.win_x << "\n"
           << "win_y=" << s.win_y << "\n"

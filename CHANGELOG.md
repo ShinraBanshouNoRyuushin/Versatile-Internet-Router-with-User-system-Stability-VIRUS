@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.5.0] - 2026-12-09
+### Fixed
+- **TUN Subnet Self-Exclusion & DNS Routing Loop (#27):** Removed `172.16.0.0/12` from default `route_exclude_address` (which overlapped `VIRUS-TUN` `172.19.0.1/30` and its DNS peer `172.19.0.2:53`), added an automatic IPv4 CIDR overlap sanitizer + legacy `virus_settings.ini` auto-migration, and added `"detour": "direct"` to `dns-primary` and `dns-fallback`.
+- **Restart as Administrator & Single-Instance Handover (#28):** Fixed `Restart as Administrator` failing due to single-instance mutex race by cleanly stopping `RouterEngine`/`SingBoxBridge` on relaunch and waiting up to 5 seconds for mutex release when `--relaunch` is passed.
+- **0-Byte `sing-box.log` & Inverted `log.disabled` Checkbox (#29):** Replaced the confusing inverted `log.disabled` checkbox with positive `log.enabled` (`Enable Logging`, default `true`), auto-migrated legacy `sb_log.disabled` INI keys, fixed negative-boolean checkbox captions (`Yes (...)`), and added a live file-tailer thread so `sing-box.log` writes non-empty data on disk AND streams into VIRUS's Output pane.
+- **Intermittent TUN Adapter Creation Failures & 15s Stalls (#30):** Spawned `sing-box.exe` with `CREATE_NEW_PROCESS_GROUP`, replaced immediate `TerminateProcess` with graceful `CTRL_BREAK_EVENT` teardown (2.5s `WintunCloseAdapter` release wait), and added pre-spawn cleanup of orphaned `sing-box.exe` processes.
+
+### Added
+- **VOID Privilege Engine & Persistent `Admin / SYSTEM / TI` Tri-Slider (#28):** Ported `src/virus_privilege.hpp` from VOID (`NT AUTHORITY\SYSTEM` via `winlogon.exe`/`lsass.exe` token duplication, `NT SERVICE\TrustedInstaller` via service start + token duplication), added an interactive GDI+ `Admin | SYSTEM | TI` Tri-Slider to the main toolbar, persisted `privilege_level` across restarts in `virus_settings.ini`, and exposed `/api/privilege/<admin|system|ti>` for live telemetry & LBBDSA verification.
+- **Windows VM LBBDSA `v1.5.0` (#31):** Added live verification of non-overlapping TUN exclusion CIDRs, non-empty `sing-box.log`, live `Admin -> SYSTEM -> Admin` privilege switch & INI persistence, and `107/107` sing-box parameter matrix (`0` FAIL).
+
 ## [1.4.0] - 2026-12-09
 ### Fixed
 - **Windows 11 Internet Drop / DNS Blackhole on `VIRUS-TUN` Activation (#22):** Added a complete native `sing-box v1.14` `"dns"` engine (`dns-primary` DoH `1.1.1.1:443/dns-query`, `dns-fallback` UDP `8.8.8.8:53`, optional FakeIP, cache, strategy, and client subnet), set `route.default_domain_resolver: "dns-primary"`, and placed `{ "protocol": "dns", "action": "hijack-dns" }` immediately after `sniff` (BEFORE `ip_is_private: true`). Windows DNS queries targeting `VIRUS-TUN` (`172.19.0.2:53`) are now hijacked and resolved over encrypted DoH instead of blackholing on the physical Wi-Fi NIC.

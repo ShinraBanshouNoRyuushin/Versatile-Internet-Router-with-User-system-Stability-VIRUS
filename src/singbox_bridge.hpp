@@ -24,6 +24,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <tlhelp32.h>
 #endif
 
 namespace virus {
@@ -186,6 +187,37 @@ inline std::filesystem::path utf8_fs_path(const std::string& s) {
     return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
 }
 
+inline bool parse_ipv4_cidr(const std::string& cidr, uint32_t& net_out, int& prefix_out) {
+    size_t sl = cidr.find('/');
+    std::string ip_s = (sl == std::string::npos) ? cidr : cidr.substr(0, sl);
+    int pfx = 32;
+    if (sl != std::string::npos) {
+        try { pfx = std::stoi(cidr.substr(sl + 1)); } catch (...) { return false; }
+        if (pfx < 0 || pfx > 32) return false;
+    }
+    unsigned int o[4] = {};
+    char extra = 0;
+    if (std::sscanf(ip_s.c_str(), "%u.%u.%u.%u%c", &o[0], &o[1], &o[2], &o[3], &extra) != 4) return false;
+    if (o[0] > 255 || o[1] > 255 || o[2] > 255 || o[3] > 255) return false;
+    uint32_t ip = (static_cast<uint32_t>(o[0]) << 24) |
+                  (static_cast<uint32_t>(o[1]) << 16) |
+                  (static_cast<uint32_t>(o[2]) << 8)  |
+                  static_cast<uint32_t>(o[3]);
+    uint32_t mask = (pfx == 0) ? 0u : (~0u << (32 - pfx));
+    net_out = ip & mask;
+    prefix_out = pfx;
+    return true;
+}
+
+inline bool ipv4_cidrs_overlap(const std::string& a, const std::string& b) {
+    uint32_t na = 0, nb = 0;
+    int pa = 0, pb = 0;
+    if (!parse_ipv4_cidr(a, na, pa) || !parse_ipv4_cidr(b, nb, pb)) return false;
+    int min_p = std::min(pa, pb);
+    uint32_t mask = (min_p == 0) ? 0u : (~0u << (32 - min_p));
+    return (na & mask) == (nb & mask);
+}
+
 } // namespace sb_detail
 
 // Helper to emit shared sing-box dial fields on an outbound object (assumes prior fields were written)
@@ -228,6 +260,7 @@ inline void emit_dns_server(std::ostringstream& os, const std::string& tag, cons
         if (!server.empty()) os << ",\n        \"server\": \"" << json_escape(server) << "\"";
         if (port > 0) os << ",\n        \"server_port\": " << port;
         if (type == "https" && !path.empty()) os << ",\n        \"path\": \"" << json_escape(path) << "\"";
+        os << ",\n        \"detour\": \"direct\"";
     }
     os << "\n      }";
 }
@@ -263,9 +296,20 @@ inline std::string generate_singbox_config_json(const ProxifierProfile& prof,
     std::string excl_str = settings.sb_params.count("tun.route_exclude_address")
                                ? settings.get_sb("tun.route_exclude_address")
                                : settings.adapter_exclude_cidrs;
-    auto excludes = sb_detail::split_csv(excl_str);
+    auto raw_excludes = sb_detail::split_csv(excl_str);
+    if (raw_excludes.empty()) {
+        raw_excludes = {"127.0.0.0/8", "192.168.0.0/16", "169.254.0.0/16"};
+    }
+    // Never allow route_exclude_address to overlap VIRUS-TUN's own IPv4 subnet / DNS peer (#27)
+    std::vector<std::string> excludes;
+    excludes.reserve(raw_excludes.size());
+    for (const auto& ex : raw_excludes) {
+        if (!sb_detail::ipv4_cidrs_overlap(ex, ipv4)) {
+            excludes.push_back(ex);
+        }
+    }
     if (excludes.empty()) {
-        excludes = {"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"};
+        excludes = {"127.0.0.0/8", "169.254.0.0/16"};
     }
     std::string phys_uplink = sb_detail::find_active_physical_uplink(adapters);
 
@@ -273,10 +317,9 @@ inline std::string generate_singbox_config_json(const ProxifierProfile& prof,
     os << "{\n";
 
     // ==================== LOG ====================
-    os << "  \"log\": {\n";
-    if (settings.get_sb_bool("log.disabled")) {
-        os << "    \"disabled\": true,\n";
-    }
+    bool log_enabled = settings.get_sb_bool("log.enabled");
+    os << "  \"log\": {\n"
+       << "    \"disabled\": " << (log_enabled ? "false" : "true") << ",\n";
     std::string log_lvl = settings.get_sb("log.level");
     if (log_lvl.empty()) log_lvl = "warn";
     os << "    \"level\": \"" << sb_detail::json_escape(log_lvl) << "\",\n";
@@ -976,6 +1019,15 @@ public:
             return false;
         }
 
+        active_log_output_.clear();
+        if (settings.get_sb_bool("log.enabled")) {
+            std::string lo = settings.get_sb("log.output");
+            if (!lo.empty()) {
+                std::filesystem::path lp = sb_detail::utf8_fs_path(lo);
+                if (lp.is_relative()) lp = sb_detail::utf8_fs_path(exe_dir) / lp;
+                active_log_output_ = lp.string();
+            }
+        }
         if (!write_config(prof, direct_bypass, adapters, settings)) {
             set_status("Config write failed");
             return false;
@@ -988,10 +1040,12 @@ public:
                     ", rules=" + std::to_string(prof.rules.size()) + ", 0 custom WFP drivers)");
 
         want_running_.store(true, std::memory_order_release);
+        cleanup_stale_singbox_processes();
         if (!spawn_once()) {
             want_running_.store(false, std::memory_order_release);
             return false;
         }
+        start_log_tailer();
 
         watchdog_ = std::thread([this]() {
             [[maybe_unused]] int rapid_restarts = 0;
@@ -1050,6 +1104,7 @@ public:
         if (watchdog_.joinable()) watchdog_.join();
         close_handles();
         if (pipe_reader_.joinable()) pipe_reader_.join();
+        if (log_tailer_.joinable()) log_tailer_.join();
         set_status("Stopped");
     }
 
@@ -1262,7 +1317,7 @@ private:
         PROCESS_INFORMATION pi{};
 
         BOOL ok = CreateProcessW(nullptr, cmd_w.data(), nullptr, nullptr, hWrite ? TRUE : FALSE,
-                                 CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, dir_w.c_str(), &si, &pi);
+                                 CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, dir_w.c_str(), &si, &pi);
         if (hWrite) CloseHandle(hWrite);
         if (!ok) {
             if (hRead) CloseHandle(hRead);
@@ -1306,6 +1361,74 @@ private:
 #endif
     }
 
+    void cleanup_stale_singbox_processes() {
+#ifdef _WIN32
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) return;
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        uint32_t cur_child = child_pid_.load(std::memory_order_acquire);
+        bool killed_any = false;
+        if (Process32FirstW(snap, &pe)) {
+            do {
+                if (_wcsicmp(pe.szExeFile, L"sing-box.exe") == 0 && pe.th32ProcessID != cur_child) {
+                    HANDLE hp = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
+                    if (hp) {
+                        GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pe.th32ProcessID);
+                        if (WaitForSingleObject(hp, 800) != WAIT_OBJECT_0) {
+                            TerminateProcess(hp, 0);
+                            WaitForSingleObject(hp, 1000);
+                        }
+                        CloseHandle(hp);
+                        killed_any = true;
+                    }
+                }
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
+        if (killed_any) {
+            emit_log(1, "[Sing-box] Cleaned up stale orphaned sing-box.exe process before creating Wintun adapter");
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        }
+#endif
+    }
+
+    void start_log_tailer() {
+        if (log_tailer_.joinable()) log_tailer_.join();
+        if (active_log_output_.empty()) return;
+        std::string path = active_log_output_;
+        log_tailer_ = std::thread([this, path]() {
+            std::streampos pos = 0;
+            {
+                std::ifstream init(sb_detail::utf8_fs_path(path), std::ios::binary | std::ios::ate);
+                if (init) pos = init.tellg();
+            }
+            while (want_running_.load(std::memory_order_acquire)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                std::ifstream f(sb_detail::utf8_fs_path(path), std::ios::binary);
+                if (!f) continue;
+                f.seekg(0, std::ios::end);
+                std::streampos endp = f.tellg();
+                if (endp < pos) pos = 0; // File truncated/rotated
+                if (endp > pos) {
+                    f.seekg(pos);
+                    std::string line;
+                    while (std::getline(f, line)) {
+                        if (!line.empty() && line.back() == '\r') line.pop_back();
+                        line = sb_detail::strip_ansi(line);
+                        if (!line.empty()) {
+                            int lvl = (line.find("FATAL") != std::string::npos || line.find("ERROR") != std::string::npos) ? 0 : 1;
+                            emit_log(lvl, "[Sing-box] " + line);
+                        }
+                    }
+                    f.clear();
+                    pos = f.tellg();
+                    if (pos == std::streampos(-1)) pos = endp;
+                }
+            }
+        });
+    }
+
     void terminate_child() {
 #ifdef _WIN32
         bool had_proc = false;
@@ -1313,14 +1436,20 @@ private:
             std::lock_guard lk(proc_mu_);
             if (proc_handle_) {
                 had_proc = true;
-                TerminateProcess(proc_handle_, 0);
-                WaitForSingleObject(proc_handle_, 2000);
+                DWORD pid = child_pid_.load(std::memory_order_acquire);
+                // Graceful CTRL_BREAK_EVENT first so sing-box calls WintunCloseAdapter cleanly (#30)
+                if (pid != 0) {
+                    GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid);
+                }
+                if (WaitForSingleObject(proc_handle_, 2500) != WAIT_OBJECT_0) {
+                    TerminateProcess(proc_handle_, 0);
+                    WaitForSingleObject(proc_handle_, 1500);
+                }
             }
             child_pid_.store(0, std::memory_order_release);
         }
-        // Brief Wintun handle release pause prevents Windows TUN re-creation contention on rapid profile switches
         if (had_proc) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
         }
 #endif
     }
@@ -1340,11 +1469,13 @@ private:
     std::string last_config_json_;
     std::string active_adapter_name_ = VIRUS_TUN_NAME;
     std::string active_stack_ = "mixed";
+    std::string active_log_output_;
     uint16_t clash_port_ = DEFAULT_SINGBOX_CLASH_PORT;
     std::atomic<bool> want_running_{false};
     std::atomic<uint32_t> child_pid_{0};
     std::thread watchdog_;
     std::thread pipe_reader_;
+    std::thread log_tailer_;
     mutable std::mutex st_mu_;
     std::string status_text_ = "Initializing";
     std::mutex cb_mu_;

@@ -4,6 +4,7 @@
 #include "../src/ppx_config.hpp"
 #include "../src/rule_engine.hpp"
 #include "../src/singbox_bridge.hpp"
+#include "../src/virus_privilege.hpp"
 #include "../src/version.hpp"
 
 #include <cassert>
@@ -323,6 +324,46 @@ int main() {
         std::filesystem::remove(get_settings_path(tmp_dir), ec);
     }
 
-    std::cout << "[PASS] All " << g_pass << " VIRUS v1.4.0 C++23 core unit tests passed!\n";
+    // 11. v1.5.0 Fixes: TUN Subnet Non-Overlap + DNS Detour (#27), Privilege Persistence (#28), Positive log.enabled (#29)
+    {
+        CHECK(sb_detail::ipv4_cidrs_overlap("172.16.0.0/12", "172.19.0.1/30"), "172.16.0.0/12 overlaps 172.19.0.1/30");
+        CHECK(!sb_detail::ipv4_cidrs_overlap("192.168.0.0/16", "172.19.0.1/30"), "192.168.0.0/16 does not overlap 172.19.0.1/30");
+        CHECK(sb_json.find("172.16.0.0/12") == std::string::npos, "Default sing-box JSON never excludes 172.16.0.0/12 (#27)");
+        CHECK(sb_json.find("\"detour\": \"direct\"") != std::string::npos, "DNS servers explicitly detour via direct (#27)");
+        CHECK(sb_json.find("\"disabled\": false") != std::string::npos, "log.enabled=true emits JSON disabled:false (#29)");
+
+        // Even if caller forces 172.16.0.0/12 into route_exclude_address, generator auto-strips it!
+        AppSettings bad_excl;
+        bad_excl.sb_params["tun.route_exclude_address"] = "127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16";
+        std::string clean_js = generate_singbox_config_json(prof, false, {}, bad_excl);
+        CHECK(clean_js.find("172.16.0.0/12") == std::string::npos, "Auto-sanitizer strips overlapping 172.16.0.0/12 (#27)");
+        CHECK(clean_js.find("192.168.0.0/16") != std::string::npos, "Auto-sanitizer preserves non-overlapping 192.168.0.0/16 (#27)");
+
+        // Legacy v1.4.0 INI auto-migration test
+        std::string mig_dir = (std::filesystem::temp_directory_path() / "virus_v150_mig_test").string();
+        std::filesystem::create_directories(mig_dir, ec);
+        {
+            std::ofstream f(get_settings_path(mig_dir), std::ios::binary | std::ios::trunc);
+            f << "[VIRUS]\nprivilege_level=system\n"
+              << "[Adapter]\nadapter_exclude_cidrs=127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16\n"
+              << "[Singbox]\nsb_log.disabled=true\nsb_log.output=sing-box.log\n"
+              << "sb_tun.route_exclude_address=127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16\n";
+        }
+        AppSettings mig;
+        CHECK(load_app_settings(mig_dir, mig), "Loaded legacy v1.4.0 INI");
+        CHECK(mig.privilege_level == "system", "Persisted privilege_level=system restored (#28)");
+        CHECK(mig.get_sb_bool("log.enabled") == true, "Legacy sb_log.disabled with log.output migrated to log.enabled=true (#29)");
+        CHECK(mig.get_sb("tun.route_exclude_address").find("172.16.0.0/12") == std::string::npos,
+              "Legacy 172.16.0.0/12 stripped during INI migration (#27)");
+        std::filesystem::remove_all(mig_dir, ec);
+
+        // Privilege enum parsing
+        CHECK(parse_privilege_level("admin") == PrivilegeLevel::Admin, "Parse admin privilege");
+        CHECK(parse_privilege_level("SYSTEM") == PrivilegeLevel::System, "Parse SYSTEM privilege");
+        CHECK(parse_privilege_level("TI") == PrivilegeLevel::TrustedInstaller, "Parse TI privilege");
+        CHECK(parse_privilege_level("trustedinstaller") == PrivilegeLevel::TrustedInstaller, "Parse trustedinstaller privilege");
+    }
+
+    std::cout << "[PASS] All " << g_pass << " VIRUS v1.5.0 C++23 core unit tests passed!\n";
     return 0;
 }

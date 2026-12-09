@@ -1139,7 +1139,10 @@ inline bool show_singbox_config_dialog(HWND parent, AppSettings& settings,
 
                 std::string cur_val = working.get_sb(m.key);
                 if (m.ctrl == SbCtrlType::BOOL) {
-                    std::wstring wchk = utf8_to_wide(std::string("Enabled   (") + m.json_path + ")");
+                    std::string kl = m.key;
+                    std::string ll = m.label;
+                    bool is_neg = (kl.find("disable") != std::string::npos || ll.find("Disable") != std::string::npos);
+                    std::wstring wchk = utf8_to_wide(std::string(is_neg ? "Yes   (" : "Enabled   (") + m.json_path + ")");
                     rc.input = CreateWindowExW(0, L"BUTTON", wchk.c_str(),
                                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
                                                246, y + 3, 510, 20, scroll_pane,

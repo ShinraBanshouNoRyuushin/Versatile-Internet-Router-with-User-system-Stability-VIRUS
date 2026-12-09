@@ -292,6 +292,17 @@ def main():
     exe_path = Path("VIRUS.exe").resolve()
     assert exe_path.exists(), "VIRUS.exe missing!"
 
+    # Pre-configure virus_settings.ini with sing-box.log enabled to prove non-empty sing-box.log (#29)
+    ini_seed = exe_path.parent / "virus_settings.ini"
+    ini_seed.write_text(
+        "[VIRUS]\nprivilege_level=admin\nlog_to_file=true\n\n"
+        "[Singbox]\nsb_log.enabled=true\nsb_log.level=info\nsb_log.output=sing-box.log\nsb_log.timestamp=true\n",
+        encoding="utf-8"
+    )
+    sb_log_path = exe_path.parent / "sing-box.log"
+    if sb_log_path.exists():
+        sb_log_path.unlink()
+
     proc = subprocess.Popen([str(exe_path)], cwd=str(exe_path.parent))
     frame_idx = 0
     CANVAS_W, CANVAS_H = 1220, 800
@@ -355,9 +366,12 @@ def main():
         log_text = open("virus_live.log", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("virus_live.log") else ""
         log_lines = [ln for ln in log_text.splitlines() if ln.strip()]
         ansi_clean = ("\x1b[" not in log_text)
-        log_ok = len(log_lines) >= 2 and ("VIRUS v1.4.0 started" in log_text) and ansi_clean
+        log_ok = len(log_lines) >= 2 and ("VIRUS v1.5.0 started" in log_text) and ansi_clean
         sb_cfg_text = open("singbox_runtime.json", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("singbox_runtime.json") else ""
-        sb_cfg_ok = ('"action": "sniff"' in sb_cfg_text) and ('"action": "hijack-dns"' in sb_cfg_text) and ('"tag": "dns-primary"' in sb_cfg_text) and ('"inet4_bind_address": "127.0.0.1"' in sb_cfg_text) and ('"find_process": true' in sb_cfg_text) and ('"interface_name": "VIRUS-TUN"' in sb_cfg_text) and ('"tag": "virus-dpi"' in sb_cfg_text) and ('"stack": "mixed"' in sb_cfg_text)
+        no_subnet_overlap = ("172.16.0.0/12" not in sb_cfg_text)
+        dns_detour_direct = ('"detour": "direct"' in sb_cfg_text)
+        log_not_disabled = ('"disabled": false' in sb_cfg_text)
+        sb_cfg_ok = ('"action": "sniff"' in sb_cfg_text) and ('"action": "hijack-dns"' in sb_cfg_text) and ('"tag": "dns-primary"' in sb_cfg_text) and ('"inet4_bind_address": "127.0.0.1"' in sb_cfg_text) and ('"find_process": true' in sb_cfg_text) and ('"interface_name": "VIRUS-TUN"' in sb_cfg_text) and ('"tag": "virus-dpi"' in sb_cfg_text) and ('"stack": "mixed"' in sb_cfg_text) and no_subnet_overlap and dns_detour_direct and log_not_disabled
         report["checks"]["persistence_and_logging"] = {
             "virus_settings_ini_ok": ini_ok,
             "virus_live_log_lines": len(log_lines),
@@ -367,6 +381,38 @@ def main():
         }
         print(f"[LBBDSA] Persistence & Logging: ini={ini_ok} log={log_ok} ({len(log_lines)} lines) sb_cfg={sb_cfg_ok}")
         assert ini_ok and log_ok and sb_cfg_ok, f"Persistence/logging check failed! ini={ini_ok} log={log_ok} sb_cfg={sb_cfg_ok}"
+
+        # Check 1c-v150: Non-empty sing-box.log on disk when log.enabled=true & log.output=sing-box.log (#29)
+        sb_log_bytes = sb_log_path.stat().st_size if sb_log_path.exists() else 0
+        sb_log_sample = sb_log_path.read_text(encoding="utf-8", errors="ignore")[:300] if sb_log_bytes > 0 else ""
+        report["checks"]["singbox_file_logging_non_empty"] = {
+            "pass": sb_log_bytes > 0,
+            "singbox_log_bytes": sb_log_bytes,
+            "sample": sb_log_sample,
+        }
+        print(f"[LBBDSA] sing-box.log File Logging: pass={sb_log_bytes > 0} bytes={sb_log_bytes}")
+        assert sb_log_bytes > 0, "sing-box.log is 0 bytes or missing despite log.enabled=true!"
+
+        # Check 1d-v150: Live Admin -> SYSTEM -> Admin Privilege Tri-Slider & INI Persistence (#28)
+        priv_sys = ctrl_api("/api/privilege/system", "POST", "")
+        time.sleep(0.5)
+        ini_after_sys = open("virus_settings.ini", "r", encoding="utf-8", errors="ignore").read()
+        sys_persisted = ("privilege_level=system" in ini_after_sys)
+        snap(hwnd_main, "02b_main_privilege_system", repeat=5)
+        priv_adm = ctrl_api("/api/privilege/admin", "POST", "")
+        time.sleep(0.4)
+        ini_after_adm = open("virus_settings.ini", "r", encoding="utf-8", errors="ignore").read()
+        adm_persisted = ("privilege_level=admin" in ini_after_adm)
+        priv_pass = bool(priv_sys.get("ok")) and priv_sys.get("active") == "system" and sys_persisted and bool(priv_adm.get("ok")) and priv_adm.get("active") == "admin" and adm_persisted
+        report["checks"]["privilege_trislider_and_persistence"] = {
+            "pass": priv_pass,
+            "switch_to_system": priv_sys,
+            "system_persisted_ini": sys_persisted,
+            "switch_to_admin": priv_adm,
+            "admin_persisted_ini": adm_persisted,
+        }
+        print(f"[LBBDSA] Privilege Tri-Slider (Admin->SYSTEM->Admin): pass={priv_pass}")
+        assert priv_pass, f"Privilege Tri-Slider check failed: {report['checks']['privilege_trislider_and_persistence']}"
 
         # Check 1d: Embedded EXE File Icon Verification (ExtractIconExW on VIRUS.exe)
         shell32 = ctypes.windll.shell32
@@ -636,9 +682,13 @@ def main():
                 break
         assert dlg_sb, "VIRUS_DlgSingboxConfig did not open"
         time.sleep(0.5)
-        snap(dlg_sb, "09_dlg_singbox_config_tun", repeat=5)
+        snap(dlg_sb, "08b_dlg_singbox_config_log", repeat=5)
 
         WM_APP = 0x8000
+        # Switch to Tab 1 (TUN Adapter)
+        user32.PostMessageW(dlg_sb, WM_APP + 10, 1, 0)
+        time.sleep(0.5)
+        snap(dlg_sb, "09_dlg_singbox_config_tun", repeat=5)
         # Switch to Tab 2 (DNS Engine)
         user32.PostMessageW(dlg_sb, WM_APP + 10, 2, 0)
         time.sleep(0.5)

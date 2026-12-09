@@ -10,7 +10,7 @@ using namespace virus;
 // Return a valid non-default test value for each sing-box parameter to test against real `sing-box.exe check -c`
 static std::string sample_test_value(const SingboxParamMeta& m) {
     std::string k = m.key;
-    if (k == "log.disabled") return "true";
+    if (k == "log.enabled") return "false";
     if (k == "log.level") return "info";
     if (k == "log.output") return "singbox_test_out.log";
     if (k == "log.timestamp") return "false";
@@ -138,7 +138,7 @@ int main(int argc, char** argv) {
 
     std::ostringstream jout, md;
     jout << "{\n  \"total_params\": " << params.size() << ",\n  \"results\": [\n";
-    md << "# VIRUS v1.4.0 — Exhaustive Sing-box Parameter Verification Matrix (Windows VM)\n\n";
+    md << "# VIRUS v1.5.0 — Exhaustive Sing-box Parameter Verification Matrix (Windows VM)\n\n";
     md << "| # | Tab | Parameter Key | JSON Path | Test Value | `sing-box check` | Notes |\n";
     md << "|---:|---|---|---|---|---|---|\n";
 

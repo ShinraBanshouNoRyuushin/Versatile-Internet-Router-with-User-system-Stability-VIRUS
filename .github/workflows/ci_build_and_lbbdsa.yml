@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: "Publish Permanent GitHub Release v1.4.0"
+        description: "Publish Permanent GitHub Release v1.5.0"
         required: false
         default: "false"
         type: string
@@ -73,9 +73,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/release_pkg | Out-Null
           Copy-Item VIRUS.exe, sing-box.exe, wintun.dll, README.md, LICENSE, CHANGELOG.md dist/release_pkg/
-          Compress-Archive -Path dist/release_pkg/* -DestinationPath dist/VIRUS_v1_4_0_Win64.zip -Force
-          Compress-Archive -Path lbbdsa_evidence/* -DestinationPath dist/LBBDSA_Evidence_v1_4_0.zip -Force
-          Get-FileHash dist/VIRUS_v1_4_0_Win64.zip, dist/LBBDSA_Evidence_v1_4_0.zip -Algorithm SHA256 |
+          Compress-Archive -Path dist/release_pkg/* -DestinationPath dist/VIRUS_v1_5_0_Win64.zip -Force
+          Compress-Archive -Path lbbdsa_evidence/* -DestinationPath dist/LBBDSA_Evidence_v1_5_0.zip -Force
+          Get-FileHash dist/VIRUS_v1_5_0_Win64.zip, dist/LBBDSA_Evidence_v1_5_0.zip -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)" } |
             Set-Content -Encoding ascii dist/SHA256SUMS.txt
           Get-Content dist/SHA256SUMS.txt
@@ -84,7 +84,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: VIRUS-LBBDSA-Evidence-v1.4.0
+          name: VIRUS-LBBDSA-Evidence-v1.5.0
           path: |
             lbbdsa_evidence/**
             dist/SHA256SUMS.txt
@@ -94,23 +94,23 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == 'true'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v1.4.0
-          name: "VIRUS v1.4.0 — Native Sing-box DNS Engine, Loopback Pinning & Full 107-Parameter Sing-box Config GUI"
+          tag_name: v1.5.0
+          name: "VIRUS v1.5.0 — TUN Subnet Self-Exclusion Fix, Persistent Admin/SYSTEM/TI Tri-Slider, Live sing-box.log & Graceful Wintun Teardown"
           generate_release_notes: false
           body: |
-            ## Versatile Internet Router with User-system Stability (VIRUS) `v1.4.0`
+            ## Versatile Internet Router with User-system Stability (VIRUS) `v1.5.0`
 
-            Fixes the real-world Windows 11 internet-drop bug when `VIRUS-TUN` activates (via native `sing-box` DNS engine + `hijack-dns` + `virus-dpi` loopback binding + `find_process: true`) and adds a complete **107-parameter `Sing-box Config` GUI** with an interactive **`?` Help button beside every single parameter** — while remaining **100% user-space** with **zero custom WFP kernel drivers**.
+            Eliminates the `172.16.0.0/12` TUN self-exclusion & DNS loop bug that caused internet drops and 15-second TUN stalls on Windows 11, ports VOID's **Admin / SYSTEM / TrustedInstaller Privilege Engine** with a **persistent interactive Tri-Slider**, fixes **0-byte `sing-box.log`** via positive `log.enabled` + live file tailing, and replaces hard `TerminateProcess` with **graceful `CTRL_BREAK_EVENT` Wintun teardown**.
 
             ### Tracked Issues Resolved
-            - #22 — Native `sing-box` v1.14 DNS engine (`dns-primary` DoH + `dns-fallback` UDP) + `route.default_domain_resolver` + `protocol: dns -> hijack-dns` BEFORE `ip_is_private`, eliminating Windows TUN DNS blackholing (`172.19.0.2:53`).
-            - #23 — Pin `virus-dpi` (`127.0.0.1:10808`) with `inet4_bind_address: "127.0.0.1"` so `route.auto_detect_interface: true` never routes loopback dials onto physical Wi-Fi NICs, and explicitly enable `route.find_process: true`.
-            - #24 — Expose all 37 `sing-box` TUN virtual adapter parameters in the GUI with bidirectional `virus_settings.ini` persistence and per-parameter `?` documentation.
-            - #25 — Add dedicated 7-tab `Sing-box Full Configuration` dialog (`Log`, `TUN Adapter`, `DNS Engine`, `Route & Dial`, `NTP & Certs`, `Experimental`, `Live JSON & Check`) covering all **107 `sing-box` parameters** with a `?` button beside every single setting + live `sing-box.exe check -c` validation.
-            - #26 — Windows VM LBBDSA `v1.4.0` verifying real-domain DNS (`cloudflare.com`) + Transparent TUN -> GreenDPI routing with zero manual proxy IP:Port, exhaustive 107-parameter `sing-box.exe` matrix reports (`singbox_param_test_report.json` & `.md`), and 12 native GUI screenshots + MP4 walkthrough.
+            - #27 — Remove `172.16.0.0/12` from default `route_exclude_address` (which covered `VIRUS-TUN` `172.19.0.1/30` and DNS peer `172.19.0.2:53`), add automatic IPv4 CIDR overlap sanitizer + INI auto-migration, and emit `"detour": "direct"` on `dns-primary` and `dns-fallback`.
+            - #28 — Port VOID's `Admin / SYSTEM / TrustedInstaller` token engine (`src/virus_privilege.hpp`), fix `Restart as Administrator` single-instance mutex handover (`--relaunch`), and add an interactive persistent GDI+ `Admin | SYSTEM | TI` Tri-Slider in the main toolbar (`privilege_level` in `virus_settings.ini`).
+            - #29 — Replace confusing inverted `log.disabled` checkbox with positive `log.enabled` (`Enable Logging`, default `true`), auto-migrate legacy `sb_log.disabled`, fix negative-boolean checkbox captions, and tail `log.output` (`sing-box.log`) live into VIRUS's Output pane so `sing-box.log` is non-empty on disk AND mirrored live in GUI.
+            - #30 — Spawn `sing-box.exe` with `CREATE_NEW_PROCESS_GROUP`, send graceful `CTRL_BREAK_EVENT` (2.5s `WintunCloseAdapter` wait) before fallback `TerminateProcess`, and clean up stale orphaned `sing-box.exe` processes before TUN startup.
+            - #31 — Windows VM LBBDSA `v1.5.0` verifying non-overlapping TUN routes, non-empty `sing-box.log`, live `Admin -> SYSTEM -> Admin` privilege switch & INI persistence, `107/107` sing-box parameter matrix (`0` FAIL), and native GUI screenshots + MP4 walkthrough.
           files: |
-            dist/VIRUS_v1_4_0_Win64.zip
-            dist/LBBDSA_Evidence_v1_4_0.zip
+            dist/VIRUS_v1_5_0_Win64.zip
+            dist/LBBDSA_Evidence_v1_5_0.zip
             dist/SHA256SUMS.txt
 
       - name: Publish LBBDSA CI Telemetry Summary

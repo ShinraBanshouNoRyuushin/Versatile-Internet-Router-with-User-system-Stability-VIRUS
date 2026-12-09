@@ -3,6 +3,7 @@
 #include "gui_dialogs.hpp"
 #include "router_engine.hpp"
 #include "version.hpp"
+#include "virus_privilege.hpp"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -29,6 +30,9 @@ enum CmdId : int {
     IDM_FILE_SAVE_AS = 1004,
     IDM_FILE_ELEVATE = 1005,
     IDM_FILE_EXIT = 1006,
+    IDM_PRIV_ADMIN = 1007,
+    IDM_PRIV_SYSTEM = 1008,
+    IDM_PRIV_TI = 1009,
 
     IDM_PROF_PROXIES = 1101,
     IDM_PROF_RULES = 1102,
@@ -152,6 +156,11 @@ private:
         AppendMenuW(m_file, MF_STRING, IDM_FILE_SAVE_AS, L"Save / Export Profile &As...");
         AppendMenuW(m_file, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m_file, MF_STRING, IDM_FILE_ELEVATE, L"&Restart as Administrator (Enable VIRUS-TUN)");
+        HMENU m_priv = CreatePopupMenu();
+        AppendMenuW(m_priv, MF_STRING, IDM_PRIV_ADMIN, L"&Administrator");
+        AppendMenuW(m_priv, MF_STRING, IDM_PRIV_SYSTEM, L"NT AUTHORITY\\&SYSTEM");
+        AppendMenuW(m_priv, MF_STRING, IDM_PRIV_TI, L"NT SERVICE\\&TrustedInstaller (TI)");
+        AppendMenuW(m_file, MF_POPUP, reinterpret_cast<UINT_PTR>(m_priv), L"&Privilege Context");
         AppendMenuW(m_file, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m_file, MF_STRING, IDM_FILE_EXIT, L"E&xit");
         AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(m_file), L"&File");
@@ -343,24 +352,30 @@ private:
         MoveWindow(lb_output_, 4, oy + 22, W - 8, std::max(60, out_h - 22), TRUE);
     }
 
-    // ---------- Toolbar Painting & Clicks ----------
+    // ---------- Toolbar Painting & Clicks (Includes Persistent Admin / SYSTEM / TI Tri-Slider) ----------
     struct TbBtn { int cmd; const wchar_t* label; int x; int w; };
     std::vector<TbBtn> tb_buttons() const {
         bool byp = engine_.is_direct_bypass();
         bool dpi_on = engine_.get_app_settings().dpi_enabled;
         return {
-            {IDM_PROF_PROXIES,     L"Proxy Servers", 8, 100},
-            {IDM_PROF_RULES,       L"Rules",         114, 62},
-            {IDM_PROF_ADAPTER_DPI, dpi_on ? L"Adapter / DPI: ON" : L"Adapter / DPI", 182, 120},
-            {IDM_PROF_SINGBOX_CFG, L"Sing-box Config", 308, 108},
-            {IDM_PROF_DNS,         L"Name Res.",     422, 76},
-            {IDM_FILE_LOAD,        L"Load .ppx",     504, 74},
-            {IDM_FILE_SAVE_AS,     L"Save .ppx",     584, 74},
-            {IDM_PROF_BYPASS,      byp ? L"Mode: BYPASS" : L"Mode: ACTIVE", 664, 108},
-            {IDM_VIEW_ADAPTERS,    L"Adapters",      778, 74},
-            {IDM_HELP_STABILITY,   L"Stability",     858, 74},
-            {IDM_LOG_CLEAR,        L"Clear Log",     938, 74},
+            {IDM_PROF_PROXIES,     L"Proxies",         8, 66},
+            {IDM_PROF_RULES,       L"Rules",           78, 52},
+            {IDM_PROF_ADAPTER_DPI, dpi_on ? L"Adapter/DPI: ON" : L"Adapter/DPI", 134, 110},
+            {IDM_PROF_SINGBOX_CFG, L"Sing-box Config", 248, 106},
+            {IDM_PROF_DNS,         L"Name Res.",       358, 72},
+            {IDM_FILE_LOAD,        L"Load .ppx",       434, 68},
+            {IDM_FILE_SAVE_AS,     L"Save .ppx",       506, 68},
+            {IDM_PROF_BYPASS,      byp ? L"Mode: BYPASS" : L"Mode: ACTIVE", 578, 102},
+            {IDM_VIEW_ADAPTERS,    L"Adapters",        684, 68},
+            {IDM_HELP_STABILITY,   L"Stability",       756, 66},
+            {IDM_LOG_CLEAR,        L"Clear Log",       826, 68},
         };
+    }
+
+    RECT priv_slider_rect(int tb_width) const {
+        int sw = 216;
+        int sx = std::max(902, tb_width - sw - 10);
+        return RECT{sx, 4, sx + sw, 32};
     }
 
     static LRESULT CALLBACK toolbar_proc_thunk(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -423,11 +438,55 @@ private:
                 Gdiplus::SolidBrush tb(text_c);
                 g.DrawString(b.label, -1, is_mode ? &font_b : &font, r, &sf, &tb);
             }
+
+            // Draw VOID-style Interactive Tri-Slider: Admin | SYSTEM | TI (#28)
+            {
+                RECT sr = self->priv_slider_rect(rc.right);
+                int sx = sr.left, sy = sr.top, sw = sr.right - sr.left, sh = sr.bottom - sr.top;
+                int seg_w = sw / 3;
+                PrivilegeLevel cur_p = PrivilegeManager::instance().active_level();
+                int active_idx = static_cast<int>(cur_p);
+                bool elev = is_process_elevated();
+
+                Gdiplus::SolidBrush track_bg(Gdiplus::Color(255, 222, 228, 238));
+                Gdiplus::Pen track_bd(Gdiplus::Color(255, 165, 178, 198));
+                g.FillRectangle(&track_bg, sx, sy, sw, sh);
+                g.DrawRectangle(&track_bd, sx, sy, sw, sh);
+
+                // Active thumb fill (Steel Blue = Admin, Amber = SYSTEM, Crimson = TI, Slate = Unelevated)
+                Gdiplus::Color thumb_c = !elev
+                    ? Gdiplus::Color(255, 110, 120, 136)
+                    : (active_idx == 0 ? Gdiplus::Color(255, 30, 111, 217)
+                       : (active_idx == 1 ? Gdiplus::Color(255, 217, 119, 6)
+                          : Gdiplus::Color(255, 185, 28, 28)));
+                Gdiplus::SolidBrush thumb_br(thumb_c);
+                g.FillRectangle(&thumb_br, sx + active_idx * seg_w + 2, sy + 2, seg_w - 4, sh - 4);
+
+                const wchar_t* labels[3] = {L"Admin", L"SYSTEM", L"TI"};
+                Gdiplus::Font font_s(L"Segoe UI", 8.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
+                for (int i = 0; i < 3; ++i) {
+                    Gdiplus::RectF seg_r(static_cast<Gdiplus::REAL>(sx + i * seg_w), static_cast<Gdiplus::REAL>(sy),
+                                         static_cast<Gdiplus::REAL>(seg_w), static_cast<Gdiplus::REAL>(sh));
+                    Gdiplus::SolidBrush tbr(i == active_idx
+                        ? Gdiplus::Color(255, 255, 255, 255)
+                        : Gdiplus::Color(255, 48, 58, 72));
+                    g.DrawString(labels[i], -1, &font_s, seg_r, &sf, &tbr);
+                }
+            }
             EndPaint(h, &ps);
             return 0;
         }
         if (m == WM_LBUTTONUP) {
             int mx = static_cast<int>(LOWORD(l));
+            RECT rc{}; GetClientRect(h, &rc);
+            RECT sr = self->priv_slider_rect(rc.right);
+            if (mx >= sr.left && mx <= sr.right) {
+                int seg_w = (sr.right - sr.left) / 3;
+                int idx = std::clamp((mx - sr.left) / std::max(1, seg_w), 0, 2);
+                int cmd = (idx == 0) ? IDM_PRIV_ADMIN : (idx == 1 ? IDM_PRIV_SYSTEM : IDM_PRIV_TI);
+                SendMessageW(self->hwnd_, WM_COMMAND, static_cast<WPARAM>(cmd), 0);
+                return 0;
+            }
             for (const auto& b : self->tb_buttons()) {
                 if (mx >= b.x && mx <= b.x + b.w) {
                     SendMessageW(self->hwnd_, WM_COMMAND, static_cast<WPARAM>(b.cmd), 0);
@@ -566,6 +625,7 @@ private:
         mem_s << std::fixed << std::setprecision(1) << stb.private_mb << " MB Priv / " << stb.working_set_mb << " MB WS | H:" << stb.handle_count << " | GDI:" << stb.gdi_objects;
 
         std::vector<std::pair<std::string, std::string>> rows = {
+            {"Privilege Context", PrivilegeManager::instance().active_badge_text()},
             {"Routing Mode", engine_.is_direct_bypass() ? "DIRECT BYPASS (Zero-Restart)" : "ACTIVE PROXIFIER ROUTING"},
             {"Sing-box Engine", engine_.singbox().status_text()},
             {"GreenDPI Circumvention", std::string(engine_.get_app_settings().dpi_enabled ? "ON (SNI-Midpoint)" : "OFF") + " | Splits: " + std::to_string(engine_.dpi_splits_count()) + " | DoH: " + (engine_.get_app_settings().doh_enabled ? "ON" : "OFF")},
@@ -661,6 +721,10 @@ private:
         CheckMenuItem(menu_, IDM_LOG_NORMAL,  lvl == 1 ? MF_CHECKED : MF_UNCHECKED);
         CheckMenuItem(menu_, IDM_LOG_VERBOSE, lvl == 2 ? MF_CHECKED : MF_UNCHECKED);
         CheckMenuItem(menu_, IDM_LOG_DEBUG,   lvl == 3 ? MF_CHECKED : MF_UNCHECKED);
+        auto pl = PrivilegeManager::instance().active_level();
+        CheckMenuItem(menu_, IDM_PRIV_ADMIN,  pl == PrivilegeLevel::Admin ? MF_CHECKED : MF_UNCHECKED);
+        CheckMenuItem(menu_, IDM_PRIV_SYSTEM, pl == PrivilegeLevel::System ? MF_CHECKED : MF_UNCHECKED);
+        CheckMenuItem(menu_, IDM_PRIV_TI,     pl == PrivilegeLevel::TrustedInstaller ? MF_CHECKED : MF_UNCHECKED);
 
         std::wstring title = L"VIRUS — " + utf8_to_wide(prof.profile_name) + L".ppx [Versatile Internet Router with User-system Stability]";
         SetWindowTextW(hwnd_, title.c_str());
@@ -674,6 +738,7 @@ private:
         settings_.log_to_file = engine_.is_log_to_file();
         settings_.direct_bypass = engine_.is_direct_bypass();
         settings_.always_on_top = topmost_;
+        settings_.privilege_level = privilege_level_name(PrivilegeManager::instance().active_level());
         settings_.active_right_tab = TabCtrl_GetCurSel(tab_right_) == 1 ? 1 : 0;
         if (hwnd_ && IsWindow(hwnd_)) {
             WINDOWPLACEMENT wp{sizeof(wp)};
@@ -879,12 +944,13 @@ private:
                     return 0;
                 }
                 if (id == IDM_FILE_ELEVATE) {
-                    persist_settings();
-                    wchar_t exe[MAX_PATH * 2] = {};
-                    GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
-                    if (reinterpret_cast<intptr_t>(ShellExecuteW(hwnd_, L"runas", exe, nullptr, nullptr, SW_SHOWNORMAL)) > 32) {
-                        DestroyWindow(hwnd_);
-                    }
+                    relaunch_with_privilege(PrivilegeLevel::Admin);
+                    return 0;
+                }
+                if (id == IDM_PRIV_ADMIN || id == IDM_PRIV_SYSTEM || id == IDM_PRIV_TI) {
+                    PrivilegeLevel tgt = (id == IDM_PRIV_ADMIN) ? PrivilegeLevel::Admin
+                                       : (id == IDM_PRIV_SYSTEM ? PrivilegeLevel::System : PrivilegeLevel::TrustedInstaller);
+                    handle_privilege_switch(tgt);
                     return 0;
                 }
                 if (id == IDM_FILE_EXIT) { persist_settings(); DestroyWindow(hwnd_); return 0; }
@@ -1055,6 +1121,35 @@ private:
                 return 0;
         }
         return DefWindowProcW(h, m, w, l);
+    }
+
+    void relaunch_with_privilege(PrivilegeLevel target) {
+        settings_.privilege_level = privilege_level_name(target);
+        persist_settings();
+        if (PrivilegeManager::relaunch_elevated(hwnd_, target)) {
+            engine_.stop();
+            DestroyWindow(hwnd_);
+        } else {
+            engine_.add_log(LogSeverity::ERR, 3, "[Privilege] UAC elevation was cancelled or blocked by Windows.");
+        }
+    }
+
+    void handle_privilege_switch(PrivilegeLevel target) {
+        auto res = PrivilegeManager::instance().switch_to(target);
+        if (res.needs_uac) {
+            relaunch_with_privilege(target);
+            return;
+        }
+        if (res.ok) {
+            settings_.privilege_level = privilege_level_name(res.active);
+            persist_settings();
+            engine_.add_log(LogSeverity::NORMAL, 5, "[Privilege] " + res.message);
+        } else {
+            engine_.add_log(LogSeverity::ERR, 3, "[Privilege] " + res.message);
+            MessageBoxW(hwnd_, utf8_to_wide(res.message).c_str(), L"VIRUS — Privilege Context", MB_ICONWARNING);
+        }
+        sync_menu_checks();
+        refresh_ui();
     }
 
     RouterEngine& engine_;

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: "Publish Permanent GitHub Release v1.0.0"
+        description: "Publish Permanent GitHub Release v1.1.0"
         required: false
         default: "false"
         type: string
@@ -27,12 +27,14 @@ jobs:
         shell: pwsh
         run: |
           g++ --version
+          windres --version
           python -m pip install --quiet pillow imageio-ffmpeg
 
-      - name: Build VIRUS.exe & Native C++23 Unit Tests
+      - name: Build VIRUS.exe (with UAC Manifest) & Native C++23 Unit Tests
         shell: pwsh
         run: |
-          g++ -std=c++23 -O2 -Wall -Wextra -municode -DUNICODE -D_UNICODE src/main.cpp -o VIRUS.exe -mwindows -static -static-libgcc -static-libstdc++ -lws2_32 -liphlpapi -lpsapi -lcomctl32 -lcomdlg32 -lshell32 -lgdi32 -lgdiplus -luser32 -ladvapi32
+          windres src/virus.rc -O coff -o virus_res.o
+          g++ -std=c++23 -O2 -Wall -Wextra -municode -DUNICODE -D_UNICODE src/main.cpp virus_res.o -o VIRUS.exe -mwindows -static -static-libgcc -static-libstdc++ -lws2_32 -liphlpapi -lpsapi -lcomctl32 -lcomdlg32 -lshell32 -lgdi32 -lgdiplus -luser32 -ladvapi32
           strip VIRUS.exe
           g++ -std=c++23 -O2 -Wall -Wextra tests/test_virus_core.cpp -o test_virus_core.exe -static -static-libgcc -static-libstdc++ -lws2_32 -liphlpapi -lpsapi
           .\test_virus_core.exe
@@ -50,7 +52,7 @@ jobs:
           Remove-Item -Recurse -Force "sing-box.zip","sb_ext","wintun.zip","wt_ext"
           Get-Item VIRUS.exe, sing-box.exe, wintun.dll | Select-Object Name, Length
 
-      - name: Execute Live Windows VM LBBDSA (Virtual Adapter + Zero-Restart Shift + Stability + Video)
+      - name: Execute Live Windows VM LBBDSA (Virtual Adapter + Zero-Restart Shift + Persistence + Stability + Video)
         shell: pwsh
         run: |
           python tests/lbbdsa_windows_harness.py
@@ -60,9 +62,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/release_pkg | Out-Null
           Copy-Item VIRUS.exe, sing-box.exe, wintun.dll, README.md, LICENSE, CHANGELOG.md dist/release_pkg/
-          Compress-Archive -Path dist/release_pkg/* -DestinationPath dist/VIRUS_v1_0_0_Win64.zip -Force
-          Compress-Archive -Path lbbdsa_evidence/* -DestinationPath dist/LBBDSA_Evidence_v1_0_0.zip -Force
-          Get-FileHash dist/VIRUS_v1_0_0_Win64.zip, dist/LBBDSA_Evidence_v1_0_0.zip -Algorithm SHA256 |
+          Compress-Archive -Path dist/release_pkg/* -DestinationPath dist/VIRUS_v1_1_0_Win64.zip -Force
+          Compress-Archive -Path lbbdsa_evidence/* -DestinationPath dist/LBBDSA_Evidence_v1_1_0.zip -Force
+          Get-FileHash dist/VIRUS_v1_1_0_Win64.zip, dist/LBBDSA_Evidence_v1_1_0.zip -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)" } |
             Set-Content -Encoding ascii dist/SHA256SUMS.txt
           Get-Content dist/SHA256SUMS.txt
@@ -70,7 +72,7 @@ jobs:
       - name: Upload LBBDSA Evidence Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: VIRUS-LBBDSA-Evidence-v1.0.0
+          name: VIRUS-LBBDSA-Evidence-v1.1.0
           path: |
             lbbdsa_evidence/**
             dist/SHA256SUMS.txt
@@ -80,31 +82,29 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == 'true'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v1.0.0
-          name: "VIRUS v1.0.0 — Zero-Kernel-Driver C++23 Proxifier-Compatible Router"
+          tag_name: v1.1.0
+          name: "VIRUS v1.1.0 — Elevated Native TUN Routing, Adapter Binding & Persistent Profiles"
           generate_release_notes: false
           body: |
-            ## Versatile Internet Router with User-system Stability (VIRUS) `v1.0.0`
+            ## Versatile Internet Router with User-system Stability (VIRUS) `v1.1.0`
 
-            100% user-space C++23 Windows traffic router with Proxifier v4 GUI & `.ppx` XML parity, powered by **Sing-box `v1.14.8`** (`gVisor` L3 TUN over signed `wintun.dll`) and a native C++23 zero-restart rule engine — **zero custom WFP kernel drivers** (`0` `Fecf` kernel pool leak risk).
+            Major field-fix release resolving real-world Windows 11 elevation, system-wide per-app/adapter routing, profile/settings persistence, live log capture, and UI/NIC rendering defects — while remaining **100% user-space** with **zero custom WFP kernel drivers** (`0` `Fecf` kernel pool leak risk).
 
             ### Tracked Issues Resolved
-            - #1 — C++23 Proxifier `.ppx` XML Configuration & Lock-Free Zero-Restart Rule Engine
-            - #2 — Leak-Free Sing-box + Wintun User-Space Bridge & Zero-Kernel-Driver Routing Engine
-            - #3 — Proxifier v4-Faithful Native Win32/GDI+ GUI with Live Connections, Traffic Graph, Adapters & Output Log
-            - #4 — Node-24 Windows VM CI/CD Pipeline & Video-First LBBDSA Verification Harness
-            - #5 — Fix Win32 ampersand mnemonic underline in Adapters tab, Output header, and Proxy Servers status label (LBBDSA Loop 1)
-            - #6 — Fix Status Bar rightmost User-System Stability segment clipping at default 1180px width (LBBDSA Loop 1)
-            - #7 — Format 100 Gbps adapter speeds and widen Role / Status column in Adapters & Uplink tab (LBBDSA Loop 1)
+            - #8 — Persist `virus_settings.ini` & auto-reload last active `.ppx` profile across restarts; make `Load .ppx` strictly read-only (never overwrites user's original `.ppx`); add `File -> Save Profile`; enable `virus_live.log` by default with full buffer backfill.
+            - #9 — Embed Windows UAC `requireAdministrator` manifest into `VIRUS.exe` so `VIRUS-TUN` (`wintun.dll` + `sing-box v1.14.8`) launches active immediately; stream `sing-box` stdout/stderr into Output log; compile `.ppx` rules/proxies/chains/adapter-bindings natively into `sing-box` + poll Clash API `/connections` for live system-wide Connections, Traffic Graph, Statistics & Endpoint Logging.
+            - #10 — Add Network Adapter / Interface Binding (`Direct via Adapter: <name>`) with automatic `[Kill Switch]` fallthrough when a bound adapter goes Down.
+            - #11 — Fix disconnected NIC `UINT64_MAX` (`184467440...`) link speed rendering (`-`), detect `IF_TYPE_PROP_VIRTUAL` / tunnel adapters (`DPI Circumvention` -> `Virtual Up`), and eliminate `Output` header black-bar repaint glitch on maximize/resize.
 
             ### Verification Highlights (`windows-latest` LBBDSA)
             - Native C++23 unit test suite: **100% PASS**
-            - Live `VIRUS-TUN` virtual adapter (`wintun.dll` + `sing-box` gVisor): **PASS** (`0` custom WFP kernel drivers)
+            - Live `VIRUS-TUN` virtual adapter (`wintun.dll` + `sing-box v1.14.8` gVisor + native `.ppx` compiler): **PASS** (`0` custom WFP kernel drivers)
+            - `virus_settings.ini` + `virus_live.log` persistence verification: **PASS**
             - Live Zero-Restart Hot-Shift (`Direct -> SOCKS5 -> Direct Bypass -> Active -> Block`): **PASS** (PID unchanged)
             - 40-connection burst + Win32 Private/WorkingSet/Handle/GDI/USER leak audit: **PASS**
-            - Video-first MP4 walkthrough (`virus_lbbdsa_walkthrough.mp4`) + 6 native GUI PNGs included in `LBBDSA_Evidence_v1_0_0.zip`
+            - Video-first MP4 walkthrough (`virus_lbbdsa_walkthrough.mp4`) + 6 native GUI PNGs included in `LBBDSA_Evidence_v1_1_0.zip`
             - Clean zero-orphan process-tree teardown: **PASS (`0` remaining processes)**
           files: |
-            dist/VIRUS_v1_0_0_Win64.zip
-            dist/LBBDSA_Evidence_v1_0_0.zip
+            dist/VIRUS_v1_1_0_Win64.zip
+            dist/LBBDSA_Evidence_v1_1_0.zip
             dist/SHA256SUMS.txt

@@ -1,4 +1,5 @@
 #pragma once
+#include "app_settings.hpp"
 #include "gui_dialogs.hpp"
 #include "router_engine.hpp"
 #include "version.hpp"
@@ -24,8 +25,10 @@ namespace virus::ui {
 enum CmdId : int {
     IDM_FILE_NEW = 1001,
     IDM_FILE_LOAD = 1002,
-    IDM_FILE_SAVE_AS = 1003,
-    IDM_FILE_EXIT = 1004,
+    IDM_FILE_SAVE = 1003,
+    IDM_FILE_SAVE_AS = 1004,
+    IDM_FILE_ELEVATE = 1005,
+    IDM_FILE_EXIT = 1006,
 
     IDM_PROF_PROXIES = 1101,
     IDM_PROF_RULES = 1102,
@@ -60,7 +63,7 @@ enum CmdId : int {
 
 class MainWindow {
 public:
-    explicit MainWindow(RouterEngine& engine) : engine_(engine) {}
+    MainWindow(RouterEngine& engine, AppSettings& settings) : engine_(engine), settings_(settings) {}
     ~MainWindow() {
         remove_tray_icon();
         if (font_ui_) DeleteObject(font_ui_);
@@ -88,20 +91,31 @@ public:
         wc.lpszClassName = L"VIRUS_MainWindowClass";
         RegisterClassExW(&wc);
 
+        int wx = (settings_.win_x >= 0) ? settings_.win_x : CW_USEDEFAULT;
+        int wy = (settings_.win_y >= 0) ? settings_.win_y : CW_USEDEFAULT;
         hwnd_ = CreateWindowExW(0, wc.lpszClassName,
                                 L"VIRUS — Default.ppx [Versatile Internet Router with User-system Stability]",
                                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                                CW_USEDEFAULT, CW_USEDEFAULT, 1180, 760,
+                                wx, wy, settings_.win_w, settings_.win_h,
                                 nullptr, build_menu(), hInst, this);
         if (!hwnd_) return false;
 
         build_children();
+        if (settings_.active_right_tab == 1) {
+            TabCtrl_SetCurSel(tab_right_, 1);
+            ShowWindow(lv_stats_, SW_HIDE);
+            ShowWindow(lv_adapters_, SW_SHOW);
+        }
+        if (settings_.always_on_top) {
+            topmost_ = true;
+            SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        }
         layout_children();
         add_tray_icon();
         sync_menu_checks();
 
         SetTimer(hwnd_, 1, 500, nullptr);
-        ShowWindow(hwnd_, nCmdShow);
+        ShowWindow(hwnd_, settings_.win_maximized ? SW_SHOWMAXIMIZED : nCmdShow);
         UpdateWindow(hwnd_);
         return true;
     }
@@ -127,7 +141,10 @@ private:
         HMENU m_file = CreatePopupMenu();
         AppendMenuW(m_file, MF_STRING, IDM_FILE_NEW, L"&New Profile");
         AppendMenuW(m_file, MF_STRING, IDM_FILE_LOAD, L"&Load / Import Profile (.ppx)...");
-        AppendMenuW(m_file, MF_STRING, IDM_FILE_SAVE_AS, L"&Save / Export Profile As...");
+        AppendMenuW(m_file, MF_STRING, IDM_FILE_SAVE, L"&Save Profile");
+        AppendMenuW(m_file, MF_STRING, IDM_FILE_SAVE_AS, L"Save / Export Profile &As...");
+        AppendMenuW(m_file, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m_file, MF_STRING, IDM_FILE_ELEVATE, L"&Restart as Administrator (Enable VIRUS-TUN)");
         AppendMenuW(m_file, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m_file, MF_STRING, IDM_FILE_EXIT, L"E&xit");
         AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(m_file), L"&File");
@@ -181,7 +198,7 @@ private:
         hwnd_toolbar_ = CreateWindowExW(0, twc.lpszClassName, L"", WS_CHILD | WS_VISIBLE, 0, 0, 100, 36, hwnd_, nullptr, hinst_, this);
 
         // 2. Connections Pane Header + Left Mini-Toolbar + ListView
-        lbl_conns_ = CreateWindowExW(0, L"STATIC", L"  Connections", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE, 0, 0, 100, 22, hwnd_, nullptr, hinst_, nullptr);
+        lbl_conns_ = CreateWindowExW(0, L"STATIC", L"  Connections", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_CENTERIMAGE, 0, 0, 100, 22, hwnd_, nullptr, hinst_, nullptr);
         SendMessageW(lbl_conns_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
 
         auto mk_btn = [&](const wchar_t* txt, int id) {
@@ -212,7 +229,7 @@ private:
         add_col(lv_conns_, 6, L"Proto", 60);
 
         // 3. Middle-Left: Traffic Graph Pane (Proxifier exact Blue=In, Green=Out, White=Avg)
-        lbl_traffic_ = CreateWindowExW(0, L"STATIC", L"  Traffic (Blue = Incoming, Green = Outgoing, White = Average)", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE, 0, 0, 100, 22, hwnd_, nullptr, hinst_, nullptr);
+        lbl_traffic_ = CreateWindowExW(0, L"STATIC", L"  Traffic (Blue = Incoming, Green = Outgoing, White = Average)", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_CENTERIMAGE, 0, 0, 100, 22, hwnd_, nullptr, hinst_, nullptr);
         SendMessageW(lbl_traffic_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
 
         WNDCLASSEXW gwc{sizeof(gwc)};
@@ -252,7 +269,7 @@ private:
         add_col(lv_adapters_, 4, L"Role / Status", 165);
 
         // 5. Bottom Pane: Live Color-Coded Output Log
-        lbl_output_ = CreateWindowExW(0, L"STATIC", L"  Output (Live System & Network Endpoints Log)", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE | SS_NOPREFIX, 0, 0, 100, 22, hwnd_, nullptr, hinst_, nullptr);
+        lbl_output_ = CreateWindowExW(0, L"STATIC", L"  Output (Live System & Network Endpoints Log)", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_CENTERIMAGE | SS_NOPREFIX, 0, 0, 100, 22, hwnd_, nullptr, hinst_, nullptr);
         SendMessageW(lbl_output_, WM_SETFONT, reinterpret_cast<WPARAM>(font_bold_), TRUE);
 
         lb_output_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
@@ -626,6 +643,27 @@ private:
         InvalidateRect(hwnd_toolbar_, nullptr, FALSE);
     }
 
+    void persist_settings() {
+        auto prof = engine_.get_profile();
+        if (!prof.file_path.empty()) settings_.last_profile_path = prof.file_path;
+        settings_.output_level = static_cast<int>(engine_.output_level());
+        settings_.log_to_file = engine_.is_log_to_file();
+        settings_.direct_bypass = engine_.is_direct_bypass();
+        settings_.always_on_top = topmost_;
+        settings_.active_right_tab = TabCtrl_GetCurSel(tab_right_) == 1 ? 1 : 0;
+        if (hwnd_ && IsWindow(hwnd_)) {
+            WINDOWPLACEMENT wp{sizeof(wp)};
+            if (GetWindowPlacement(hwnd_, &wp)) {
+                settings_.win_maximized = (wp.showCmd == SW_SHOWMAXIMIZED);
+                settings_.win_x = wp.rcNormalPosition.left;
+                settings_.win_y = wp.rcNormalPosition.top;
+                settings_.win_w = std::max(640, static_cast<int>(wp.rcNormalPosition.right - wp.rcNormalPosition.left));
+                settings_.win_h = std::max(480, static_cast<int>(wp.rcNormalPosition.bottom - wp.rcNormalPosition.top));
+            }
+        }
+        save_app_settings(engine_.exe_dir(), settings_);
+    }
+
     void add_tray_icon() {
         nid_.cbSize = sizeof(nid_);
         nid_.hWnd = hwnd_;
@@ -649,6 +687,7 @@ private:
         switch (m) {
             case WM_SIZE:
                 layout_children();
+                InvalidateRect(hwnd_, nullptr, TRUE);
                 return 0;
 
             case WM_TIMER:
@@ -700,6 +739,7 @@ private:
                     int sel = TabCtrl_GetCurSel(tab_right_);
                     ShowWindow(lv_stats_, sel == 0 ? SW_SHOW : SW_HIDE);
                     ShowWindow(lv_adapters_, sel == 1 ? SW_SHOW : SW_HIDE);
+                    persist_settings();
                     return 0;
                 }
                 if (nm->hwndFrom == lv_conns_ && nm->code == NM_CUSTOMDRAW) {
@@ -742,7 +782,10 @@ private:
             case WM_COMMAND: {
                 int id = LOWORD(w);
                 if (id == IDM_FILE_NEW) {
-                    engine_.apply_profile(make_default_profile());
+                    auto def = make_default_profile();
+                    def.file_path = engine_.exe_dir() + "\\Default.ppx";
+                    engine_.apply_profile(def, true);
+                    persist_settings();
                     sync_menu_checks();
                     return 0;
                 }
@@ -757,7 +800,9 @@ private:
                     if (GetOpenFileNameW(&ofn)) {
                         ProxifierProfile loaded;
                         if (load_ppx_file(wide_to_utf8(path), loaded)) {
-                            engine_.apply_profile(loaded);
+                            // Strictly read-only on load (never overwrite user's original .ppx file!)
+                            engine_.apply_profile(loaded, false);
+                            persist_settings();
                             sync_menu_checks();
                         } else {
                             MessageBoxW(hwnd_, L"Failed to parse .ppx XML profile.", L"VIRUS", MB_ICONERROR);
@@ -765,8 +810,25 @@ private:
                     }
                     return 0;
                 }
+                if (id == IDM_FILE_SAVE) {
+                    auto prof = engine_.get_profile();
+                    if (prof.file_path.empty()) {
+                        SendMessageW(hwnd_, WM_COMMAND, IDM_FILE_SAVE_AS, 0);
+                        return 0;
+                    }
+                    if (save_ppx_file(prof.file_path, prof)) {
+                        engine_.add_log(LogSeverity::NORMAL, 5, "Saved profile to " + prof.file_path);
+                        persist_settings();
+                    } else {
+                        MessageBoxW(hwnd_, L"Failed to write profile file to disk.", L"VIRUS", MB_ICONERROR);
+                    }
+                    return 0;
+                }
                 if (id == IDM_FILE_SAVE_AS) {
-                    wchar_t path[MAX_PATH] = L"VIRUS_Profile.ppx";
+                    auto prof = engine_.get_profile();
+                    std::wstring init = utf8_to_wide(prof.profile_name.empty() ? "VIRUS_Profile.ppx" : (prof.profile_name + ".ppx"));
+                    wchar_t path[MAX_PATH] = {};
+                    wcsncpy(path, init.c_str(), MAX_PATH - 1);
                     OPENFILENAMEW ofn{sizeof(ofn)};
                     ofn.hwndOwner = hwnd_;
                     ofn.lpstrFilter = L"Proxifier Profile (*.ppx)\0*.ppx\0";
@@ -775,26 +837,47 @@ private:
                     ofn.lpstrDefExt = L"ppx";
                     ofn.Flags = OFN_OVERWRITEPROMPT;
                     if (GetSaveFileNameW(&ofn)) {
-                        auto prof = engine_.get_profile();
-                        if (save_ppx_file(wide_to_utf8(path), prof)) {
-                            engine_.add_log(LogSeverity::NORMAL, 5, "Saved profile to " + wide_to_utf8(path));
+                        std::string sp = wide_to_utf8(path);
+                        prof.file_path = sp;
+                        size_t sl = sp.find_last_of("\\/");
+                        std::string base = (sl == std::string::npos) ? sp : sp.substr(sl + 1);
+                        size_t dt = base.find_last_of('.');
+                        prof.profile_name = (dt == std::string::npos) ? base : base.substr(0, dt);
+                        if (save_ppx_file(sp, prof)) {
+                            engine_.apply_profile(prof, false, false);
+                            engine_.add_log(LogSeverity::NORMAL, 5, "Saved profile to " + sp);
+                            persist_settings();
+                            sync_menu_checks();
+                        } else {
+                            MessageBoxW(hwnd_, L"Failed to save profile file.", L"VIRUS", MB_ICONERROR);
                         }
                     }
                     return 0;
                 }
-                if (id == IDM_FILE_EXIT) { DestroyWindow(hwnd_); return 0; }
+                if (id == IDM_FILE_ELEVATE) {
+                    persist_settings();
+                    wchar_t exe[MAX_PATH * 2] = {};
+                    GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
+                    if (reinterpret_cast<intptr_t>(ShellExecuteW(hwnd_, L"runas", exe, nullptr, nullptr, SW_SHOWNORMAL)) > 32) {
+                        DestroyWindow(hwnd_);
+                    }
+                    return 0;
+                }
+                if (id == IDM_FILE_EXIT) { persist_settings(); DestroyWindow(hwnd_); return 0; }
                 if (id == IDM_PROF_PROXIES) {
                     auto prof = engine_.get_profile();
                     if (show_proxy_servers_dialog(hwnd_, prof, engine_.adapters().active_uplink_if_index())) {
-                        engine_.apply_profile(prof);
+                        engine_.apply_profile(prof, true);
+                        persist_settings();
                         sync_menu_checks();
                     }
                     return 0;
                 }
                 if (id == IDM_PROF_RULES) {
                     auto prof = engine_.get_profile();
-                    if (show_rules_dialog(hwnd_, prof)) {
-                        engine_.apply_profile(prof);
+                    if (show_rules_dialog(hwnd_, prof, engine_.adapters().snapshot())) {
+                        engine_.apply_profile(prof, true);
+                        persist_settings();
                         sync_menu_checks();
                     }
                     return 0;
@@ -802,13 +885,15 @@ private:
                 if (id == IDM_PROF_DNS) {
                     auto prof = engine_.get_profile();
                     if (show_name_resolution_dialog(hwnd_, prof)) {
-                        engine_.apply_profile(prof);
+                        engine_.apply_profile(prof, true);
+                        persist_settings();
                         sync_menu_checks();
                     }
                     return 0;
                 }
                 if (id == IDM_PROF_BYPASS) {
                     engine_.set_direct_bypass(!engine_.is_direct_bypass());
+                    persist_settings();
                     sync_menu_checks();
                     return 0;
                 }
@@ -817,17 +902,20 @@ private:
                     if (id == IDM_PROF_DIRECT) prof.options.handle_direct_connections = !prof.options.handle_direct_connections;
                     if (id == IDM_PROF_LOOP) prof.options.connection_loop_detection = !prof.options.connection_loop_detection;
                     if (id == IDM_PROF_FAILOVER) prof.options.auto_failover_to_direct = !prof.options.auto_failover_to_direct;
-                    engine_.apply_profile(prof);
+                    engine_.apply_profile(prof, true);
+                    persist_settings();
                     sync_menu_checks();
                     return 0;
                 }
                 if (id >= IDM_LOG_ERR && id <= IDM_LOG_DEBUG) {
                     engine_.set_output_level(static_cast<LogSeverity>(id - IDM_LOG_ERR));
+                    persist_settings();
                     sync_menu_checks();
                     return 0;
                 }
                 if (id == IDM_LOG_FILE) {
                     engine_.set_log_to_file(!engine_.is_log_to_file());
+                    persist_settings();
                     sync_menu_checks();
                     return 0;
                 }
@@ -853,6 +941,7 @@ private:
                     topmost_ = !topmost_;
                     SetWindowPos(hwnd_, topmost_ ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
                     CheckMenuItem(menu_, IDM_VIEW_TOPMOST, topmost_ ? MF_CHECKED : MF_UNCHECKED);
+                    persist_settings();
                     return 0;
                 }
                 if (id == IDM_VIEW_TRAY) {
@@ -900,10 +989,11 @@ private:
                         r.name = "Rule for " + conn_cache_[static_cast<size_t>(sel)].app_name;
                         r.applications = conn_cache_[static_cast<size_t>(sel)].app_name;
                     }
-                    if (show_rule_edit_dialog(hwnd_, r, prof, true)) {
+                    if (show_rule_edit_dialog(hwnd_, r, prof, true, engine_.adapters().snapshot())) {
                         size_t pos = prof.rules.empty() ? 0 : prof.rules.size() - 1;
                         prof.rules.insert(prof.rules.begin() + static_cast<ptrdiff_t>(pos), r);
-                        engine_.apply_profile(prof);
+                        engine_.apply_profile(prof, true);
+                        persist_settings();
                     }
                     return 0;
                 }
@@ -911,6 +1001,7 @@ private:
             }
 
             case WM_CLOSE:
+                persist_settings();
                 DestroyWindow(hwnd_);
                 return 0;
 
@@ -924,6 +1015,7 @@ private:
     }
 
     RouterEngine& engine_;
+    AppSettings& settings_;
     HINSTANCE hinst_ = nullptr;
     HWND hwnd_ = nullptr;
     HMENU menu_ = nullptr;

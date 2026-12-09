@@ -273,6 +273,23 @@ def main():
             "pass": status.get("zero_wfp_kernel_driver") is True
         }
 
+        # Check 1b: Persistent settings (virus_settings.ini), live log (virus_live.log), and native Sing-box config
+        ini_ok = os.path.exists("virus_settings.ini") and "last_profile_path=" in open("virus_settings.ini", "r", encoding="utf-8", errors="ignore").read()
+        log_text = open("virus_live.log", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("virus_live.log") else ""
+        log_lines = [ln for ln in log_text.splitlines() if ln.strip()]
+        log_ok = len(log_lines) >= 2 and "VIRUS v1.1.0 started" in log_text
+        sb_cfg_text = open("singbox_runtime.json", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("singbox_runtime.json") else ""
+        sb_cfg_ok = ('"action": "sniff"' in sb_cfg_text) and ('"interface_name": "VIRUS-TUN"' in sb_cfg_text)
+        report["checks"]["persistence_and_logging"] = {
+            "virus_settings_ini_ok": ini_ok,
+            "virus_live_log_lines": len(log_lines),
+            "virus_live_log_ok": log_ok,
+            "singbox_native_config_ok": sb_cfg_ok,
+            "pass": ini_ok and log_ok and sb_cfg_ok,
+        }
+        print(f"[LBBDSA] Persistence & Logging: ini={ini_ok} log={log_ok} ({len(log_lines)} lines) sb_cfg={sb_cfg_ok}")
+        assert ini_ok and log_ok and sb_cfg_ok, f"Persistence/logging check failed! ini={ini_ok} log={log_ok} sb_cfg={sb_cfg_ok}"
+
         # Check 2: Zero-Restart Hot-Shift (Direct -> Proxy -> Direct Bypass -> Active -> Block -> Direct)
         pid_before = proc.pid
         sb_pid_before = status.get("singbox_pid")

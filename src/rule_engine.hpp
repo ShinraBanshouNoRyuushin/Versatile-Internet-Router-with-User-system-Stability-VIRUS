@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cctype>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
@@ -15,6 +16,7 @@ struct RuleEvaluationResult {
     std::string rule_name = "Default";
     ActionType action_type = ActionType::DIRECT;
     int action_id = 0;
+    std::string bind_interface;
     std::string action_label = "Direct";
     bool loop_guarded = false;
 };
@@ -102,7 +104,6 @@ inline bool parse_ipv4(const std::string& s, uint32_t& out_ip) {
 }
 
 inline bool match_ip_token(const std::string& token, uint32_t ip) {
-    // CIDR: a.b.c.d/prefix
     size_t slash = token.find('/');
     if (slash != std::string::npos) {
         uint32_t net = 0;
@@ -113,7 +114,6 @@ inline bool match_ip_token(const std::string& token, uint32_t ip) {
         uint32_t mask = (prefix == 0) ? 0u : (~0u << (32 - prefix));
         return (ip & mask) == (net & mask);
     }
-    // Range: a.b.c.d-e.f.g.h
     size_t dash = token.find('-');
     if (dash != std::string::npos) {
         uint32_t lo = 0, hi = 0;
@@ -178,10 +178,11 @@ inline bool match_targets(const std::string& rule_targets, const std::string& ho
 
 class RuleEngine {
 public:
+    using AdapterUpCheck = std::function<bool(const std::string&)>;
+
     explicit RuleEngine(ProxifierProfile initial = make_default_profile(), std::string computer_name = "LOCALHOST")
         : profile_(std::move(initial)), computer_name_(std::move(computer_name)) {}
 
-    // Atomic zero-restart profile swap (<1ms, zero VIRUS or client app restart)
     void update_profile(ProxifierProfile next) {
         std::unique_lock lock(mu_);
         profile_ = std::move(next);
@@ -197,7 +198,6 @@ public:
         return generation_.load(std::memory_order_relaxed);
     }
 
-    // Global Direct Bypass toggle (shifts seamlessly between normal direct & active routing without restart!)
     void set_direct_bypass(bool bypass) {
         direct_bypass_.store(bypass, std::memory_order_release);
     }
@@ -209,25 +209,26 @@ public:
     RuleEvaluationResult evaluate(const std::string& app_name,
                                   const std::string& target_host,
                                   const std::string& target_ip,
-                                  uint16_t target_port) const {
+                                  uint16_t target_port,
+                                  const AdapterUpCheck& is_adapter_up = nullptr) const {
         std::shared_lock lock(mu_);
 
-        // 1. Connection Loop Detection (never proxy VIRUS or sing-box or our own proxy servers)
+        // 1. Connection Loop Detection
         if (profile_.options.connection_loop_detection) {
             std::string app_l = match::to_lower_copy(app_name);
             if (app_l == "virus.exe" || app_l == "sing-box.exe") {
-                return {"Loop Guard", ActionType::DIRECT, 0, "Direct (Loop Guard)", true};
+                return {"Loop Guard", ActionType::DIRECT, 0, "", "Direct (Loop Guard)", true};
             }
             for (const auto& px : profile_.proxies) {
                 if ((target_host == px.address || target_ip == px.address) && target_port == px.port) {
-                    return {"Proxy Loop Guard", ActionType::DIRECT, 0, "Direct (Loop Guard)", true};
+                    return {"Proxy Loop Guard", ActionType::DIRECT, 0, "", "Direct (Loop Guard)", true};
                 }
             }
         }
 
-        // 2. Live Direct Bypass mode (instant switch between normal connection and active routing)
+        // 2. Live Direct Bypass mode
         if (direct_bypass_.load(std::memory_order_acquire)) {
-            return {"Direct Bypass", ActionType::DIRECT, 0, "Direct (Bypass Active)", false};
+            return {"Direct Bypass", ActionType::DIRECT, 0, "", "Direct (Bypass Active)", false};
         }
 
         // 3. Evaluate Proxifier rules top-to-bottom (first match wins)
@@ -237,15 +238,22 @@ public:
             if (!match::match_targets(r.targets, target_host, target_ip, computer_name_)) continue;
             if (!match::match_ports(r.ports, target_port)) continue;
 
+            // If rule is bound to a specific Windows network adapter and that adapter is DOWN,
+            // skip this rule so evaluation falls through to any [Kill Switch] rule below it.
+            if (r.action_type == ActionType::DIRECT && !r.bind_interface.empty() && is_adapter_up) {
+                if (!is_adapter_up(r.bind_interface)) continue;
+            }
+
             RuleEvaluationResult res;
             res.rule_name = r.name.empty() ? "Unnamed" : r.name;
             res.action_type = r.action_type;
             res.action_id = r.action_id;
+            res.bind_interface = r.bind_interface;
             res.action_label = profile_.format_action(r);
             return res;
         }
 
-        return {"Default", ActionType::DIRECT, 0, "Direct", false};
+        return {"Default", ActionType::DIRECT, 0, "", "Direct", false};
     }
 
 private:

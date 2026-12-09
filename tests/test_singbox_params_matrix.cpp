@@ -179,6 +179,7 @@ int main(int argc, char** argv) {
         } else {
             status = "FAIL";
             ++failed;
+            std::cerr << "[FAIL-DETAIL] " << m.key << " (" << m.json_path << ") val=" << tv << " -> " << chk_out << "\n";
         }
 
         // Trim newlines in chk_out for JSON/MD

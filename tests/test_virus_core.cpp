@@ -4,6 +4,7 @@
 #include "../src/ppx_config.hpp"
 #include "../src/rule_engine.hpp"
 #include "../src/singbox_bridge.hpp"
+#include "../src/virus_privilege.hpp"
 #include "../src/version.hpp"
 
 #include <cassert>
@@ -278,6 +279,91 @@ int main() {
         CHECK(sb_detail::strip_ansi(dirty) == "WARN[0001] test", "strip_ansi removes ANSI color escapes cleanly");
     }
 
-    std::cout << "[PASS] All " << g_pass << " VIRUS v1.3.0 C++23 core unit tests passed!\n";
+    // 10. v1.4.0 Native Sing-box DNS Engine (#22), Loopback Bind & find_process (#23), and All 107 Parameters Registry (#24, #25)
+    {
+        size_t pos_dns_sec = sb_json.find("\"dns\": {");
+        size_t pos_hijack = sb_json.find("\"action\": \"hijack-dns\"");
+        size_t pos_priv = sb_json.find("\"ip_is_private\": true");
+        CHECK(pos_dns_sec != std::string::npos, "Sing-box native DNS section emitted (#22)");
+        CHECK(sb_json.find("\"tag\": \"dns-primary\"") != std::string::npos, "Sing-box primary DoH DNS server emitted (#22)");
+        CHECK(sb_json.find("\"default_domain_resolver\": \"dns-primary\"") != std::string::npos, "Sing-box default_domain_resolver emitted (#22)");
+        CHECK(pos_hijack != std::string::npos && pos_priv != std::string::npos && pos_hijack < pos_priv,
+              "hijack-dns rule placed BEFORE ip_is_private so Windows TUN DNS is never blackholed (#22)");
+        CHECK(sb_json.find("\"inet4_bind_address\": \"127.0.0.1\"") != std::string::npos,
+              "virus-dpi loopback outbound pinned to 127.0.0.1 (#23)");
+        CHECK(sb_json.find("\"find_process\": true") != std::string::npos,
+              "route.find_process explicitly enabled (#23)");
+
+        const auto& all_p = all_singbox_params();
+        CHECK(all_p.size() >= 100, "At least 100 sing-box parameters registered across all sections");
+        for (const auto& pm : all_p) {
+            CHECK(pm.key && pm.key[0] != '\0', "Param has key");
+            CHECK(pm.label && pm.label[0] != '\0', "Param has label");
+            CHECK(pm.json_path && pm.json_path[0] != '\0', "Param has json_path");
+            CHECK(pm.function_desc && pm.function_desc[0] != '\0', "Param has '?' function_desc");
+            CHECK(pm.what_it_does && pm.what_it_does[0] != '\0', "Param has '?' what_it_does");
+            CHECK(pm.use_case && pm.use_case[0] != '\0', "Param has '?' use_case");
+            CHECK(pm.example && pm.example[0] != '\0', "Param has '?' example");
+            std::string htxt = format_param_help_text(pm);
+            CHECK(htxt.find("Function:") != std::string::npos && htxt.find("Example:") != std::string::npos,
+                  "Formatted '?' help text contains Function and Example");
+        }
+
+        // Round-trip [Singbox] sb_params in virus_settings.ini
+        AppSettings sb_out;
+        sb_out.sb_params["log.level"] = "debug";
+        sb_out.sb_params["tun.mtu"] = "1400";
+        sb_out.sb_params["dns.strategy"] = "ipv4_only";
+        sb_out.sb_params["cache.enabled"] = "true";
+        CHECK(save_app_settings(tmp_dir, sb_out), "Saved [Singbox] sb_params");
+        AppSettings sb_in;
+        CHECK(load_app_settings(tmp_dir, sb_in), "Loaded [Singbox] sb_params");
+        CHECK(sb_in.get_sb("log.level") == "debug" && sb_in.get_sb("tun.mtu") == "1400" &&
+              sb_in.get_sb("dns.strategy") == "ipv4_only" && sb_in.get_sb("cache.enabled") == "true",
+              "Restored all custom [Singbox] sb_params from virus_settings.ini");
+        std::filesystem::remove(get_settings_path(tmp_dir), ec);
+    }
+
+    // 11. v1.5.0 Fixes: TUN Subnet Non-Overlap + DNS Detour (#27), Privilege Persistence (#28), Positive log.enabled (#29)
+    {
+        CHECK(sb_detail::ipv4_cidrs_overlap("172.16.0.0/12", "172.19.0.1/30"), "172.16.0.0/12 overlaps 172.19.0.1/30");
+        CHECK(!sb_detail::ipv4_cidrs_overlap("192.168.0.0/16", "172.19.0.1/30"), "192.168.0.0/16 does not overlap 172.19.0.1/30");
+        CHECK(sb_json.find("172.16.0.0/12") == std::string::npos, "Default sing-box JSON never excludes 172.16.0.0/12 (#27)");
+        CHECK(sb_json.find("\"detour\": \"direct\"") != std::string::npos, "DNS servers explicitly detour via direct (#27)");
+        CHECK(sb_json.find("\"disabled\": false") != std::string::npos, "log.enabled=true emits JSON disabled:false (#29)");
+
+        // Even if caller forces 172.16.0.0/12 into route_exclude_address, generator auto-strips it!
+        AppSettings bad_excl;
+        bad_excl.sb_params["tun.route_exclude_address"] = "127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16";
+        std::string clean_js = generate_singbox_config_json(prof, false, {}, bad_excl);
+        CHECK(clean_js.find("172.16.0.0/12") == std::string::npos, "Auto-sanitizer strips overlapping 172.16.0.0/12 (#27)");
+        CHECK(clean_js.find("192.168.0.0/16") != std::string::npos, "Auto-sanitizer preserves non-overlapping 192.168.0.0/16 (#27)");
+
+        // Legacy v1.4.0 INI auto-migration test
+        std::string mig_dir = (std::filesystem::temp_directory_path() / "virus_v150_mig_test").string();
+        std::filesystem::create_directories(mig_dir, ec);
+        {
+            std::ofstream f(get_settings_path(mig_dir), std::ios::binary | std::ios::trunc);
+            f << "[VIRUS]\nprivilege_level=system\n"
+              << "[Adapter]\nadapter_exclude_cidrs=127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16\n"
+              << "[Singbox]\nsb_log.disabled=true\nsb_log.output=sing-box.log\n"
+              << "sb_tun.route_exclude_address=127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16\n";
+        }
+        AppSettings mig;
+        CHECK(load_app_settings(mig_dir, mig), "Loaded legacy v1.4.0 INI");
+        CHECK(mig.privilege_level == "system", "Persisted privilege_level=system restored (#28)");
+        CHECK(mig.get_sb_bool("log.enabled") == true, "Legacy sb_log.disabled with log.output migrated to log.enabled=true (#29)");
+        CHECK(mig.get_sb("tun.route_exclude_address").find("172.16.0.0/12") == std::string::npos,
+              "Legacy 172.16.0.0/12 stripped during INI migration (#27)");
+        std::filesystem::remove_all(mig_dir, ec);
+
+        // Privilege enum parsing
+        CHECK(parse_privilege_level("admin") == PrivilegeLevel::Admin, "Parse admin privilege");
+        CHECK(parse_privilege_level("SYSTEM") == PrivilegeLevel::System, "Parse SYSTEM privilege");
+        CHECK(parse_privilege_level("TI") == PrivilegeLevel::TrustedInstaller, "Parse TI privilege");
+        CHECK(parse_privilege_level("trustedinstaller") == PrivilegeLevel::TrustedInstaller, "Parse trustedinstaller privilege");
+    }
+
+    std::cout << "[PASS] All " << g_pass << " VIRUS v1.5.0 C++23 core unit tests passed!\n";
     return 0;
 }

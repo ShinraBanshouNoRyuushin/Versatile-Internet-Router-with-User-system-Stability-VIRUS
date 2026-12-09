@@ -9,6 +9,7 @@
 #include "singbox_bridge.hpp"
 #include "stability_guard.hpp"
 #include "version.hpp"
+#include "virus_privilege.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -1002,6 +1003,9 @@ private:
                       << "\"adapter_name\":\"" << sb_detail::json_escape(get_app_settings().effective_adapter_name()) << "\","
                       << "\"adapter_stack\":\"" << sb_detail::json_escape(get_app_settings().adapter_stack) << "\","
                       << "\"adapter_mtu\":" << get_app_settings().adapter_mtu << ","
+                      << "\"privilege_level\":\"" << privilege_level_name(PrivilegeManager::instance().active_level()) << "\","
+                      << "\"privilege_badge\":\"" << sb_detail::json_escape(PrivilegeManager::instance().active_badge_text()) << "\","
+                      << "\"is_elevated\":" << (is_process_elevated() ? "true" : "false") << ","
                       << "\"zero_wfp_kernel_driver\":true"
                       << "}";
         } else if (req.rfind("POST /api/profile", 0) == 0) {
@@ -1019,6 +1023,28 @@ private:
         } else if (req.rfind("POST /api/bypass/off", 0) == 0) {
             set_direct_bypass(false, false);
             resp_json << "{\"ok\":true,\"direct_bypass\":false}";
+        } else if (req.rfind("POST /api/privilege/", 0) == 0) {
+            size_t sp = req.find(' ', 20);
+            std::string target_s = (sp == std::string::npos) ? req.substr(20) : req.substr(20, sp - 20);
+            PrivilegeLevel tgt = parse_privilege_level(target_s);
+            auto pr = PrivilegeManager::instance().switch_to(tgt);
+            if (pr.ok) {
+                AppSettings s = get_app_settings();
+                s.privilege_level = privilege_level_name(pr.active);
+                {
+                    std::lock_guard lk(settings_mu_);
+                    app_settings_.privilege_level = s.privilege_level;
+                }
+                save_app_settings(exe_dir_, s);
+                add_log(LogSeverity::NORMAL, 5, "[Privilege] " + pr.message);
+            } else {
+                add_log(LogSeverity::ERR, 3, "[Privilege] " + pr.message);
+            }
+            resp_json << "{\"ok\":" << (pr.ok ? "true" : "false")
+                      << ",\"needs_uac\":" << (pr.needs_uac ? "true" : "false")
+                      << ",\"active\":\"" << privilege_level_name(pr.active) << "\""
+                      << ",\"badge\":\"" << sb_detail::json_escape(PrivilegeManager::instance().active_badge_text()) << "\""
+                      << ",\"message\":\"" << sb_detail::json_escape(pr.message) << "\"}";
         } else {
             code = 404;
             resp_json << "{\"error\":\"not_found\"}";

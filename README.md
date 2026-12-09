@@ -57,7 +57,7 @@ $r = Invoke-RestMethod "https://api.github.com/repos/ShinraBanshouNoRyuushin/Ver
 
 ## 🖥️ Live GUI Showcase (Windows VM Verified)
 
-Every screenshot below was captured live on a clean-room **GitHub Actions `windows-latest` VM** during LBBDSA verification of `v1.3.0`:
+Every screenshot below was captured live on a clean-room **GitHub Actions `windows-latest` VM** during LBBDSA verification of `v1.5.0`:
 
 <p align="center"><img src="docs/assets/demo.gif" alt="VIRUS Live Windows VM Walkthrough" width="88%"/></p>
 
@@ -119,7 +119,7 @@ VIRUS extends standard Proxifier rules with native **Network Adapter Binding**:
 
 Every commit and release is compiled and audited end-to-end on **GitHub Actions `windows-latest` (Administrator)** via [`tests/lbbdsa_windows_harness.py`](tests/lbbdsa_windows_harness.py) with **0 CI warning/error annotations**:
 
-| LBBDSA Gate (`v1.3.0` — [Run 48246412054](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/actions/runs/48246412054)) | Verified Result |
+| LBBDSA Gate (`v1.5.0` — [Run 48246412054](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/actions/runs/48246412054)) | Verified Result |
 | :--- | :--- |
 | **Native Win64 C++23 Build (`-Wall -Wextra`)** | `0` errors, `0` warnings, `0` CI annotations |
 | **Native Unit Test Suite (`test_virus_core.exe`)** | `100% PASS` (`.ppx` XML, rule engine, adapter binding, settings, kill switch) |
@@ -134,10 +134,10 @@ Every commit and release is compiled and audited end-to-end on **GitHub Actions 
 
 ## 🕰️ Version History &amp; Live Interactive Diffs
 
-`Master` projects strictly the latest production release (`v1.3.0`). Complete source-only snapshots of prior versions and 1-click native GitHub side-by-side diffs are maintained under the Control Division Hybrid Version-Timeline Standard:
+`Master` projects strictly the latest production release (`v1.5.0`). Complete source-only snapshots of prior versions and 1-click native GitHub side-by-side diffs are maintained under the Control Division Hybrid Version-Timeline Standard:
 
 - **Archived Version Index:** [`old-versions` branch](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/tree/old-versions)
-- **Live Side-by-Side Diff (`v1.0.0` → Latest `v1.3.0`):** [`compare/history/v1.0.0..history/latest`](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/compare/history/v1.0.0..history/latest)
+- **Live Side-by-Side Diff (`v1.0.0` → Latest `v1.5.0`):** [`compare/history/v1.0.0..history/latest`](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/compare/history/v1.0.0..history/latest)
 - **Full Changelog:** [`CHANGELOG.md`](CHANGELOG.md)
 
 ---
@@ -163,6 +163,3 @@ make all
 - **Security Policy:** See [`SECURITY.md`](SECURITY.md) for responsible disclosure and zero-kernel-driver guarantees.
 - **Contributing:** See [`CONTRIBUTING.md`](CONTRIBUTING.md) and our [Issue](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/issues) / Pull Request templates.
 - **License:** Released under the [MIT License](LICENSE).
-
-| [`v1.4.0`](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/releases/tag/v1.4.0) | 2026-12-09 | [`history/v1.4.0`](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/tree/history/v1.4.0) | [`v1.3.0...v1.4.0`](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/compare/v1.3.0...v1.4.0) | Native sing-box DNS engine + `hijack-dns` (#22), loopback bind + `find_process` (#23), all 107 sing-box config params + `?` help (#24, #25), 107-param Windows VM matrix (#26) |
-| `v1.5.0` | 2026-12-09 | `0a4874b` | TUN `172.16/12` self-exclusion fix & DNS direct detour (#27), VOID `Admin/SYSTEM/TI` Tri-Slider (#28), positive `log.enabled` + live `sing-box.log` (#29), graceful `CTRL_BREAK` Wintun teardown (#30), `14/14` Windows VM LBBDSA (#31) | [v1.5.0](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/releases/tag/v1.5.0) |

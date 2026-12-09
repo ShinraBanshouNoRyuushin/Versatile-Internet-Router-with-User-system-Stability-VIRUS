@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.1] - 2026-12-09
+### Fixed
+- **Live Connections GUI Blank (`#32`):** Fixed `SingBoxBridge::poll_clash_connections()` hardcoding `{"id":"` when `sing-box v1.14.8` Clash API `/connections` serializes objects starting with `{"chains":[` (alphabetical Go JSON order). Extracted `parse_clash_connections_json()` to iterate any `{...}` object inside `"connections":[...]`, switched Clash polling to `HTTP/1.0` (avoiding chunked framing), and raised the response buffer limit to `4 MiB`.
+- **Windows 11 TCP SYN Drops at `pre-match[0] => sniff` (`#33`):** Switched default `adapter_stack` / `tun.stack` from `mixed` (Windows `system` TCP NAT-back stack) to `gvisor` (full user-space TCP+UDP stack), added `settings_schema_version=2` auto-migration from `v1.5.0` `mixed` INIs, and added automatic Windows Defender Firewall inbound allow rule registration for `sing-box.exe`.
+- **LBBDSA Verification (`#34`):** Added unit test against exact `sing-box v1.14.8` `/connections` JSON and live Windows VM assertion verifying `total_connections >= 1` during transparent TUN -> GreenDPI routing.
+
 ## [1.5.0] - 2026-12-09
 ### Fixed
 - **TUN Subnet Self-Exclusion & DNS Routing Loop (#27):** Removed `172.16.0.0/12` from default `route_exclude_address` (which overlapped `VIRUS-TUN` `172.19.0.1/30` and its DNS peer `172.19.0.2:53`), added an automatic IPv4 CIDR overlap sanitizer + legacy `virus_settings.ini` auto-migration, and added `"detour": "direct"` to `dns-primary` and `dns-fallback`.

@@ -371,7 +371,7 @@ def main():
         no_subnet_overlap = ("172.16.0.0/12" not in sb_cfg_text)
         dns_detour_direct = ('"detour": "direct"' in sb_cfg_text)
         log_not_disabled = ('"disabled": false' in sb_cfg_text)
-        sb_cfg_ok = ('"action": "sniff"' in sb_cfg_text) and ('"action": "hijack-dns"' in sb_cfg_text) and ('"tag": "dns-primary"' in sb_cfg_text) and ('"inet4_bind_address": "127.0.0.1"' in sb_cfg_text) and ('"find_process": true' in sb_cfg_text) and ('"interface_name": "VIRUS-TUN"' in sb_cfg_text) and ('"tag": "virus-dpi"' in sb_cfg_text) and ('"stack": "mixed"' in sb_cfg_text) and no_subnet_overlap and dns_detour_direct and log_not_disabled
+        sb_cfg_ok = ('"action": "sniff"' in sb_cfg_text) and ('"action": "hijack-dns"' in sb_cfg_text) and ('"tag": "dns-primary"' in sb_cfg_text) and ('"inet4_bind_address": "127.0.0.1"' in sb_cfg_text) and ('"find_process": true' in sb_cfg_text) and ('"interface_name": "VIRUS-TUN"' in sb_cfg_text) and ('"tag": "virus-dpi"' in sb_cfg_text) and ('"stack": "gvisor"' in sb_cfg_text) and no_subnet_overlap and dns_detour_direct and log_not_disabled
         report["checks"]["persistence_and_logging"] = {
             "virus_settings_ini_ok": ini_ok,
             "virus_live_log_lines": len(log_lines),
@@ -473,7 +473,8 @@ def main():
         splits_after_trans = st_post_trans.get("dpi_splits", 0)
         sb_trans_cfg = open("singbox_runtime.json", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("singbox_runtime.json") else ""
         schema_ok = ('"auto_detect_interface": true' in sb_trans_cfg) and ('"hijack-dns"' in sb_trans_cfg) and ('"inet4_bind_address": "127.0.0.1"' in sb_trans_cfg) and ('"find_process": true' in sb_trans_cfg) and ('"process_path_regex"' in sb_trans_cfg)
-        trans_pass = dns_ok and trans_ok and schema_ok and (splits_after_trans > splits_before_trans)
+        trans_conns = st_post_trans.get("total_connections", 0)
+        trans_pass = dns_ok and trans_ok and schema_ok and (splits_after_trans > splits_before_trans) and (trans_conns >= 1)
         report["checks"]["transparent_tun_zero_manual_proxy_dpi"] = {
             "pass": trans_pass,
             "real_domain_dns_ok": dns_ok,
@@ -482,6 +483,7 @@ def main():
             "schema_auto_detect_and_case_insensitive_regex": schema_ok,
             "dpi_splits_before": splits_before_trans,
             "dpi_splits_after": splits_after_trans,
+            "total_connections_gui": trans_conns,
             "error": trans_err,
         }
         print(f"[LBBDSA] Transparent TUN Zero-Manual-Proxy GreenDPI: pass={trans_pass} tls={trans_ok} splits={splits_before_trans}->{splits_after_trans} err={trans_err}")

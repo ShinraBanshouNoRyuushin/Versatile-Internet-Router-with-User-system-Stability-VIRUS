@@ -112,10 +112,10 @@ inline const std::vector<SingboxParamMeta>& all_singbox_params() {
             "All platforms."
         },
         {
-            "tun.stack", 1, "TUN Network Stack", "inbounds[tun].stack", SbCtrlType::COMBO, "mixed|system|gvisor", "mixed",
+            "tun.stack", 1, "TUN Network Stack", "inbounds[tun].stack", SbCtrlType::COMBO, "gvisor|mixed|system", "gvisor",
             "Selects the TCP/UDP packet-processing stack used by the TUN inbound.",
-            "'mixed' uses Windows native OS TCP + gVisor UDP (fastest & most resilient); 'system' uses native OS TCP/UDP; 'gvisor' runs full user-space netstack.",
-            "Keep 'mixed' for highest stability on Windows 11; try 'system' if a specific app stalls under gVisor UDP.",
+            "'gvisor' runs full user-space TCP/UDP netstack (immune to Windows Firewall/WFP NAT-back SYN drops); 'mixed' uses Windows OS TCP + gVisor UDP; 'system' uses OS TCP/UDP.",
+            "Keep 'gvisor' on Windows 11 to prevent TCP SYN drops at pre-match; use 'mixed' only if Windows Firewall explicitly allows sing-box.exe.",
             "mixed | system | gvisor",
             "All platforms."
         },

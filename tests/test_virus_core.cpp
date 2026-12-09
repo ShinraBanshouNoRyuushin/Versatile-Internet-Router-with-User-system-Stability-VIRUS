@@ -143,7 +143,7 @@ int main() {
     AppSettings sb_app_cfg;
     std::string sb_json = generate_singbox_config_json(parsed, false, {wifi}, sb_app_cfg);
     CHECK(sb_json.find("\"interface_name\": \"VIRUS-TUN\"") != std::string::npos, "Sing-box TUN interface name present");
-    CHECK(sb_json.find("\"stack\": \"mixed\"") != std::string::npos, "Sing-box defaults to resilient mixed stack");
+    CHECK(sb_json.find("\"stack\": \"gvisor\"") != std::string::npos, "Sing-box defaults to resilient gvisor stack (#33)");
     CHECK(sb_json.find("\"tag\": \"virus-dpi\"") != std::string::npos, "Sing-box emits virus-dpi GreenDPI outbound by default");
     CHECK(sb_json.find("\"auto_detect_interface\": true") != std::string::npos && sb_json.find("\"default_interface\"") == std::string::npos, "Sing-box uses auto_detect_interface so loopback virus-dpi is never blocked by physical NIC");
     CHECK(sb_json.find("\"action\": \"sniff\"") != std::string::npos, "Sing-box sniff action enabled");
@@ -364,6 +364,40 @@ int main() {
         CHECK(parse_privilege_level("trustedinstaller") == PrivilegeLevel::TrustedInstaller, "Parse trustedinstaller privilege");
     }
 
-    std::cout << "[PASS] All " << g_pass << " VIRUS v1.5.0 C++23 core unit tests passed!\n";
+    // 12. v1.5.1 Fixes: sing-box v1.14.8 Clash API JSON key-order parser (#32) + gvisor default & migration (#33)
+    {
+        const std::string sb1148_json =
+            R"({"connections":[{"chains":["virus-dpi"],"download":2048,"id":"fe2a0b48-1a82-4004-8479-79e4607390cf","metadata":{"destinationIP":"104.16.132.229","destinationPort":"443","dnsMode":"normal","host":"cloudflare.com","network":"tcp","processPath":"C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe","sourceIP":"172.19.0.1","sourcePort":"52764","type":"tun/virus-tun"},"rule":"process_path_regex=brave.exe","rulePayload":"","start":"2026-12-09T15:59:03Z","upload":512}],"downloadTotal":2048,"memory":4227072,"uploadTotal":512})";
+        std::vector<ClashConnSnapshot> parsed;
+        uint64_t up_tot = 0, dn_tot = 0;
+        CHECK(SingBoxBridge::parse_clash_connections_json(sb1148_json, parsed, up_tot, dn_tot),
+              "parse_clash_connections_json succeeds on sing-box v1.14.8 JSON (#32)");
+        CHECK(up_tot == 512 && dn_tot == 2048, "uploadTotal/downloadTotal parsed (#32)");
+        CHECK(parsed.size() == 1, "Parsed 1 connection when {""chains"":[ precedes ""id"" (#32)");
+        if (!parsed.empty()) {
+            CHECK(parsed[0].id == "fe2a0b48-1a82-4004-8479-79e4607390cf", "Connection ID parsed (#32)");
+            CHECK(parsed[0].app_name == "brave.exe", "processPath basename parsed (#32)");
+            CHECK(parsed[0].target_host == "cloudflare.com" && parsed[0].target_port == 443, "host & port parsed (#32)");
+            CHECK(parsed[0].outbound == "virus-dpi", "chains[0] outbound parsed (#32)");
+            CHECK(parsed[0].network == "TCP", "network uppercased (#32)");
+        }
+
+        AppSettings def_s;
+        CHECK(def_s.adapter_stack == "gvisor", "Default TUN stack is gvisor (#33)");
+
+        std::string mig150_dir = (std::filesystem::temp_directory_path() / "virus_v150_to_v151_mig").string();
+        std::filesystem::create_directories(mig150_dir, ec);
+        {
+            std::ofstream f(get_settings_path(mig150_dir), std::ios::binary | std::ios::trunc);
+            f << "[Adapter]\nadapter_stack=mixed\n[Singbox]\nsb_tun.stack=mixed\n";
+        }
+        AppSettings mig151;
+        CHECK(load_app_settings(mig150_dir, mig151), "Loaded v1.5.0 INI");
+        CHECK(mig151.adapter_stack == "gvisor" && mig151.get_sb("tun.stack") == "gvisor",
+              "v1.5.0 mixed stack auto-migrated to gvisor (#33)");
+        std::filesystem::remove_all(mig150_dir, ec);
+    }
+
+    std::cout << "[PASS] All " << g_pass << " VIRUS v1.5.1 C++23 core unit tests passed!\n";
     return 0;
 }

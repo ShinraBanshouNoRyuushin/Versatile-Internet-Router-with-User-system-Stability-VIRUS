@@ -92,7 +92,7 @@ jobs:
           body: |
             ## Versatile Internet Router with User-system Stability (VIRUS) `v1.3.0`
 
-            Major field-fix release resolving real-world Windows 11 elevation, system-wide per-app/adapter routing, profile/settings persistence, live log capture, and UI/NIC rendering defects — while remaining **100% user-space** with **zero custom WFP kernel drivers** (`0` `Fecf` kernel pool leak risk).
+            Transparent TUN -> GreenDPI circumvention release eliminating manual proxy IP:Port setup, adding case-insensitive Windows process matching, and embedding a multi-resolution custom `VIRUS.exe` icon — while remaining **100% user-space** with **zero custom WFP kernel drivers** (`0` `Fecf` kernel pool leak risk).
 
             ### Tracked Issues Resolved
             - #8 — Persist `virus_settings.ini` & auto-reload last active `.ppx` profile across restarts; make `Load .ppx` strictly read-only (never overwrites user's original `.ppx`); add `File -> Save Profile`; enable `virus_live.log` by default with full buffer backfill.
@@ -118,4 +118,4 @@ jobs:
         shell: pwsh
         run: |
           "## VIRUS Windows VM CI & LBBDSA Summary" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          "- **Ref:** `${{ github.ref_name }}` | **Commit:** `${{ github.sha }}` | **Status:** `${{ job.status }}`" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          '- **Ref:** `${{ github.ref_name }}` | **Commit:** `${{ github.sha }}` | **Status:** `${{ job.status }}`' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append

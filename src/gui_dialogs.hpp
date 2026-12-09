@@ -954,7 +954,7 @@ inline bool show_adapter_dpi_settings_dialog(HWND parent, AppSettings& settings)
     mk(L"BUTTON", L"GreenDPI Circumvention && Encrypted DNS-over-HTTPS (Default: ON)", BS_GROUPBOX, 14, 226, 526, 216, 0, 0, true);
     st.chk_dpi_en = mk(L"BUTTON", L"Enable DPI Circumvention by Default (Zero-Restart)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 248, 360, 20);
     st.chk_sni_mid = mk(L"BUTTON", L"Surgical SNI-Midpoint Split (2.2 KB Post-Quantum ML-KEM Safe)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 274, 460, 20);
-    st.chk_tls_rec = mk(L"BUTTON", L"RFC 8446 TLS Record-Layer Split (Optional — keep OFF for Cloudflare/nyaa.si)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 300, 420, 20);
+    st.chk_tls_rec = mk(L"BUTTON", L"RFC 8446 TLS Record-Layer Split (Optional — keep OFF for Cloudflare/nyaa.si)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 300, 500, 20);
 
     mk(L"STATIC", L"Fallback Chunk (B):", 0, 28, 330, 118, 18);
     st.ed_frag_sz = mk(L"EDIT", L"", WS_TABSTOP | ES_NUMBER, 150, 327, 92, 23, 7007, WS_EX_CLIENTEDGE);

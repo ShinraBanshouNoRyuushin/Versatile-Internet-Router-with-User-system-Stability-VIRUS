@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0] - 2026-12-09
+### Fixed
+- **Zero-Manual-Proxy Transparent TUN -> GreenDPI Routing (#17, #19):** Replaced `route.default_interface` with `route.auto_detect_interface: true` (while keeping explicit `bind_interface` on `direct` and physical `adapter-N` outbounds) so `sing-box` dials `virus-dpi` (`127.0.0.1:10808`) natively over Windows Loopback instead of failing on the physical NIC. Apps routed to `VIRUS-TUN` now receive automatic DPI circumvention with **zero** manual proxy IP:Port configuration.
+- **Case-Insensitive Windows Process Matching (#18):** Replaced case-sensitive `process_name` with case-insensitive `process_path_regex` (`(?i)(^|[\\/])taiga\.exe$`) across loop-guard and all `.ppx` process rules (supporting `Taiga.exe` vs `taiga.exe` and wildcards).
+- **Embedded Multi-Resolution `VIRUS.exe` File, Taskbar & Tray Icon (#20):** Added custom multi-resolution (`16–256 px`) `src/virus.ico` embedded as resource `1` in `src/virus.rc` and wired via `LoadImageW` into `hIcon`, `hIconSm`, and System Tray `nid_.hIcon`.
+- **Wintun Teardown Reliability (#19):** Increased `terminate_child()` Wintun release pause to `500 ms` and clarified the optional RFC 8446 TLS Record-Layer Split toggle in Adapter & DPI Settings.
+
 ## [1.2.0] - 2026-12-09
 ### Added
 - **Merged GreenDPI-Circumvention (`src/dpi_engine.hpp`, `src/dns_resolver.hpp`, #13):** Integrated surgical 2–3 segment TLS ClientHello SNI-midpoint fragmentation (safe for 2.2 KB Post-Quantum ML-KEM key shares), optional RFC 8446 TLS record-layer split, HTTP `Host` header split, and RFC 8484 WinHTTP Encrypted DNS-over-HTTPS (`1.1.1.1` / `8.8.8.8`) enabled **by default** directly inside VIRUS — eliminating dual-Wintun collisions.

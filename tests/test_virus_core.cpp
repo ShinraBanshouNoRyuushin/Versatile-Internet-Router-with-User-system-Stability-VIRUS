@@ -144,9 +144,9 @@ int main() {
     CHECK(sb_json.find("\"interface_name\": \"VIRUS-TUN\"") != std::string::npos, "Sing-box TUN interface name present");
     CHECK(sb_json.find("\"stack\": \"mixed\"") != std::string::npos, "Sing-box defaults to resilient mixed stack");
     CHECK(sb_json.find("\"tag\": \"virus-dpi\"") != std::string::npos, "Sing-box emits virus-dpi GreenDPI outbound by default");
-    CHECK(sb_json.find("\"default_interface\": \"Wi-Fi Adapter\"") != std::string::npos, "Sing-box pins physical uplink default_interface");
+    CHECK(sb_json.find("\"auto_detect_interface\": true") != std::string::npos && sb_json.find("\"default_interface\"") == std::string::npos, "Sing-box uses auto_detect_interface so loopback virus-dpi is never blocked by physical NIC");
     CHECK(sb_json.find("\"action\": \"sniff\"") != std::string::npos, "Sing-box sniff action enabled");
-    CHECK(sb_json.find("\"VIRUS.exe\"") != std::string::npos, "Sing-box excludes VIRUS.exe from TUN loop");
+    CHECK(sb_json.find("\"process_path_regex\"") != std::string::npos && sb_json.find("VIRUS\\\\.exe$") != std::string::npos, "Sing-box uses case-insensitive process_path_regex for loop guard and rules");
     CHECK(sb_json.find("\"ip_is_private\": true") != std::string::npos, "Sing-box preserves private LAN routes");
     CHECK(sb_json.find("\"bind_interface\": \"Wi-Fi Adapter\"") != std::string::npos, "Sing-box compiled adapter-bound direct outbound");
     CHECK(sb_json.find("\"10.77.0.0/24\"") != std::string::npos, "Sing-box converted 10.77.0.* to 10.77.0.0/24");
@@ -278,6 +278,6 @@ int main() {
         CHECK(sb_detail::strip_ansi(dirty) == "WARN[0001] test", "strip_ansi removes ANSI color escapes cleanly");
     }
 
-    std::cout << "[PASS] All " << g_pass << " VIRUS v1.2.0 C++23 core unit tests passed!\n";
+    std::cout << "[PASS] All " << g_pass << " VIRUS v1.3.0 C++23 core unit tests passed!\n";
     return 0;
 }

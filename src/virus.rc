@@ -1,2 +1,3 @@
 #include <winresrc.h>
+1 ICON "virus.ico"
 1 RT_MANIFEST "virus.manifest"

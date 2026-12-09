@@ -71,6 +71,8 @@ public:
         if (font_bold_) DeleteObject(font_bold_);
         if (font_mono_) DeleteObject(font_mono_);
         if (br_header_) DeleteObject(br_header_);
+        if (icon_big_) DestroyIcon(icon_big_);
+        if (icon_small_) DestroyIcon(icon_small_);
     }
 
     bool create(HINSTANCE hInst, int nCmdShow) {
@@ -87,7 +89,10 @@ public:
         wc.lpfnWndProc = wnd_proc_thunk;
         wc.hInstance = hInst;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hIcon = LoadIconW(nullptr, IDI_SHIELD);
+        icon_big_ = reinterpret_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+        icon_small_ = reinterpret_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+        wc.hIcon = icon_big_ ? icon_big_ : LoadIconW(nullptr, IDI_SHIELD);
+        wc.hIconSm = icon_small_ ? icon_small_ : wc.hIcon;
         wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
         wc.lpszClassName = L"VIRUS_MainWindowClass";
         RegisterClassExW(&wc);
@@ -681,7 +686,7 @@ private:
         nid_.uID = 1;
         nid_.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid_.uCallbackMessage = WM_TRAYICON;
-        nid_.hIcon = LoadIconW(nullptr, IDI_SHIELD);
+        nid_.hIcon = icon_small_ ? icon_small_ : (icon_big_ ? icon_big_ : LoadIconW(nullptr, IDI_SHIELD));
         wcsncpy(nid_.szTip, L"VIRUS — Active User-Space Router", 127);
         Shell_NotifyIconW(NIM_ADD, &nid_);
         tray_added_ = true;
@@ -1049,6 +1054,7 @@ private:
 
     HFONT font_ui_ = nullptr, font_bold_ = nullptr, font_mono_ = nullptr;
     HBRUSH br_header_ = nullptr;
+    HICON icon_big_ = nullptr, icon_small_ = nullptr;
     NOTIFYICONDATAW nid_{};
     bool tray_added_ = false;
     bool topmost_ = false;

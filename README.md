@@ -57,7 +57,7 @@ $r = Invoke-RestMethod "https://api.github.com/repos/ShinraBanshouNoRyuushin/Ver
 
 ## 🖥️ Live GUI Showcase (Windows VM Verified)
 
-Every screenshot below was captured live on a clean-room **GitHub Actions `windows-latest` VM** during LBBDSA verification of `v1.2.0`:
+Every screenshot below was captured live on a clean-room **GitHub Actions `windows-latest` VM** during LBBDSA verification of `v1.3.0`:
 
 <p align="center"><img src="docs/assets/demo.gif" alt="VIRUS Live Windows VM Walkthrough" width="88%"/></p>
 
@@ -119,7 +119,7 @@ VIRUS extends standard Proxifier rules with native **Network Adapter Binding**:
 
 Every commit and release is compiled and audited end-to-end on **GitHub Actions `windows-latest` (Administrator)** via [`tests/lbbdsa_windows_harness.py`](tests/lbbdsa_windows_harness.py) with **0 CI warning/error annotations**:
 
-| LBBDSA Gate (`v1.2.0` — [Run #8](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/actions/runs/48206633314)) | Verified Result |
+| LBBDSA Gate (`v1.3.0` — [Run 48246412054](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/actions/runs/48246412054)) | Verified Result |
 | :--- | :--- |
 | **Native Win64 C++23 Build (`-Wall -Wextra`)** | `0` errors, `0` warnings, `0` CI annotations |
 | **Native Unit Test Suite (`test_virus_core.exe`)** | `100% PASS` (`.ppx` XML, rule engine, adapter binding, settings, kill switch) |
@@ -127,17 +127,17 @@ Every commit and release is compiled and audited end-to-end on **GitHub Actions 
 | **Zero-Restart Hot-Shift (`Direct -> SOCKS5 -> Bypass -> Active -> Block`)** | **PASS** — `44` SOCKS5 hits, `VIRUS.exe` PID &amp; `sing-box.exe` PID unchanged |
 | **40-Connection Burst &amp; Resource Leak Audit** | **PASS** — Private `3.81 → 4.11 MB`, Handles `278 → 279`, GDI `47 → 47`, USER `46 → 46` |
 | **Persistence &amp; Logging (`virus_settings.ini` + `virus_live.log`)** | **PASS** — Settings persisted &amp; live log verified |
-| **Video-First Visual Audit (`virus_lbbdsa_walkthrough.mp4` + 6 PNGs)** | **PASS** — `0` visual defects (bundled in `LBBDSA_Evidence_v1_2_0.zip`) |
+| **Video-First Visual Audit (`virus_lbbdsa_walkthrough.mp4` + 8 PNGs)** | **PASS** — `0` visual defects (bundled in `LBBDSA_Evidence_v1_3_0.zip`) |
 | **Zero-Orphan Process-Tree Teardown** | **PASS** — `0` lingering processes |
 
 ---
 
 ## 🕰️ Version History &amp; Live Interactive Diffs
 
-`Master` projects strictly the latest production release (`v1.2.0`). Complete source-only snapshots of prior versions and 1-click native GitHub side-by-side diffs are maintained under the Control Division Hybrid Version-Timeline Standard:
+`Master` projects strictly the latest production release (`v1.3.0`). Complete source-only snapshots of prior versions and 1-click native GitHub side-by-side diffs are maintained under the Control Division Hybrid Version-Timeline Standard:
 
 - **Archived Version Index:** [`old-versions` branch](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/tree/old-versions)
-- **Live Side-by-Side Diff (`v1.0.0` → Latest `v1.2.0`):** [`compare/history/v1.0.0..history/latest`](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/compare/history/v1.0.0..history/latest)
+- **Live Side-by-Side Diff (`v1.0.0` → Latest `v1.3.0`):** [`compare/history/v1.0.0..history/latest`](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/compare/history/v1.0.0..history/latest)
 - **Full Changelog:** [`CHANGELOG.md`](CHANGELOG.md)
 
 ---

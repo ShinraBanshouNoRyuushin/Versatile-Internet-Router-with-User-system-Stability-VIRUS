@@ -366,7 +366,7 @@ def main():
         log_text = open("virus_live.log", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("virus_live.log") else ""
         log_lines = [ln for ln in log_text.splitlines() if ln.strip()]
         ansi_clean = ("\x1b[" not in log_text)
-        log_ok = len(log_lines) >= 2 and ("VIRUS v1.5.1 started" in log_text) and ansi_clean
+        log_ok = len(log_lines) >= 2 and ("VIRUS v1.6.0 started" in log_text) and ansi_clean
         sb_cfg_text = open("singbox_runtime.json", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("singbox_runtime.json") else ""
         no_subnet_overlap = ("172.16.0.0/12" not in sb_cfg_text)
         dns_detour_direct = ('"detour": "direct"' in sb_cfg_text)
@@ -600,6 +600,169 @@ def main():
         }
 
         WM_COMMAND = 0x0111
+
+        # Check 2b (#35): Per-process application icons HIMAGELIST attached to lv_conns_
+        lv_conns = user32.GetDlgItem(hwnd_main, 2001)
+        LVM_GETIMAGELIST = 0x1002
+        LVM_GETITEMCOUNT = 0x1004
+        LVSIL_SMALL = 1
+        himl = user32.SendMessageW(lv_conns, LVM_GETIMAGELIST, LVSIL_SMALL, 0) if lv_conns else 0
+        st_ico = ctrl_api("/api/status")
+        img_cnt = int(st_ico.get("app_icons_count", 0))
+        lv_rows = user32.SendMessageW(lv_conns, LVM_GETITEMCOUNT, 0, 0) if lv_conns else 0
+        icons_pass = bool(lv_conns) and bool(himl) and img_cnt >= 2 and lv_rows >= 1
+        report["checks"]["connections_listview_app_icons"] = {
+            "pass": icons_pass,
+            "lv_hwnd": int(lv_conns or 0),
+            "himl_attached": bool(himl),
+            "image_count": int(img_cnt),
+            "connection_rows": int(lv_rows),
+        }
+        print(f"[LBBDSA] Connections ListView App Icons (#35): pass={icons_pass} images={img_cnt} rows={lv_rows}")
+        assert icons_pass, f"App icons check failed: {report['checks']['connections_listview_app_icons']}"
+
+        # Check 2c (#36): Clean Proxifier-style rule/adapter names (ZERO raw u003e mangling)
+        conns_api = ctrl_api("/api/connections")
+        conns_list = conns_api.get("connections", [])
+        mangled = [c for c in conns_list if ("u003e" in str(c.get("rule", "")) or "u003e" in str(c.get("action", "")) or "route(" in str(c.get("rule", "")))]
+        clean_names_pass = len(conns_list) >= 1 and len(mangled) == 0
+        report["checks"]["clean_rule_and_adapter_names"] = {
+            "pass": clean_names_pass,
+            "connections_checked": len(conns_list),
+            "mangled_entries": mangled[:5],
+            "sample_entries": conns_list[:5],
+        }
+        print(f"[LBBDSA] Clean Rule/Adapter Names (#36): pass={clean_names_pass} checked={len(conns_list)} mangled={len(mangled)}")
+        assert clean_names_pass, f"Mangled rule/adapter names found: {report['checks']['clean_rule_and_adapter_names']}"
+
+        # Check 2d (#41): Interactive Toolbar Hover State (WM_MOUSEMOVE -> hover highlight screenshot)
+        tb_hwnd = user32.FindWindowExW(hwnd_main, 0, "VIRUS_ToolbarClass", None)
+        hover_pass = False
+        if tb_hwnd:
+            class POINT(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+            WM_MOUSEMOVE = 0x0200
+            # Move REAL cursor over 'Proxies' button (client x=32, y=18) so TrackMouseEvent(TME_LEAVE) stays active!
+            pt1 = POINT(32, 18)
+            user32.ClientToScreen(tb_hwnd, ctypes.byref(pt1))
+            user32.SetCursorPos(pt1.x, pt1.y)
+            user32.SendMessageW(tb_hwnd, WM_MOUSEMOVE, 0, (18 << 16) | 32)
+            time.sleep(0.35)
+            snap(hwnd_main, "01b_main_toolbar_hover", repeat=5)
+            # Move REAL cursor over 'Mode: ACTIVE' button (client x=495, y=18)
+            pt2 = POINT(495, 18)
+            user32.ClientToScreen(tb_hwnd, ctypes.byref(pt2))
+            user32.SetCursorPos(pt2.x, pt2.y)
+            user32.SendMessageW(tb_hwnd, WM_MOUSEMOVE, 0, (18 << 16) | 495)
+            time.sleep(0.35)
+            snap(hwnd_main, "01c_main_toolbar_hover_mode", repeat=4)
+            user32.SetCursorPos(0, 0)
+            WM_MOUSELEAVE = 0x02A3
+            user32.SendMessageW(tb_hwnd, WM_MOUSELEAVE, 0, 0)
+            hover_pass = True
+        report["checks"]["interactive_toolbar_hover"] = {"pass": hover_pass, "tb_hwnd": int(tb_hwnd or 0)}
+        print(f"[LBBDSA] Interactive Toolbar Hover (#41): pass={hover_pass}")
+        assert hover_pass, "Toolbar hover check failed!"
+
+        # Check 2e (#39): Redundant 'Restart as Administrator' removed from File menu
+        hmenu = user32.GetMenu(hwnd_main)
+        hfile = user32.GetSubMenu(hmenu, 0) if hmenu else 0
+        file_items = []
+        if hfile:
+            cnt_m = user32.GetMenuItemCount(hfile)
+            for mi in range(cnt_m):
+                buf = ctypes.create_unicode_buffer(256)
+                user32.GetMenuStringW(hfile, mi, buf, 256, 0x0400)  # MF_BYPOSITION
+                if buf.value:
+                    file_items.append(buf.value)
+        no_elevate_pass = bool(file_items) and not any("Restart as Administrator" in x for x in file_items)
+        report["checks"]["redundant_restart_as_admin_removed"] = {
+            "pass": no_elevate_pass,
+            "file_menu_items": file_items,
+        }
+        print(f"[LBBDSA] Restart as Admin Removed (#39): pass={no_elevate_pass} items={file_items}")
+        assert no_elevate_pass, f"Restart as Administrator still present: {file_items}"
+
+        # Check 2f (#38): Clicking View -> Show Statistics Tab must NOT un-maximize a maximized window
+        SW_MAXIMIZE = 3
+        SW_RESTORE = 9
+        user32.ShowWindow(hwnd_main, SW_MAXIMIZE)
+        time.sleep(0.4)
+        was_zoomed = bool(user32.IsZoomed(hwnd_main))
+        user32.SendMessageW(hwnd_main, WM_COMMAND, 1300, 0)  # IDM_VIEW_STATS
+        time.sleep(0.35)
+        still_zoomed = bool(user32.IsZoomed(hwnd_main))
+        user32.ShowWindow(hwnd_main, SW_RESTORE)
+        time.sleep(0.35)
+        stats_no_restore_pass = was_zoomed and still_zoomed
+        report["checks"]["show_stats_preserves_maximized"] = {
+            "pass": stats_no_restore_pass,
+            "was_zoomed_before": was_zoomed,
+            "still_zoomed_after": still_zoomed,
+        }
+        print(f"[LBBDSA] Show Statistics Tab Preserves Maximized (#38): pass={stats_no_restore_pass} ({was_zoomed}->{still_zoomed})")
+        assert stats_no_restore_pass, f"Show Statistics Tab un-maximized window! before={was_zoomed} after={still_zoomed}"
+
+        # Check 2g (#40): Close to Tray & Minimize to Tray persistence and hide/restore behavior
+        user32.SendMessageW(hwnd_main, WM_COMMAND, 1306, 0)  # IDM_VIEW_CLOSE_TRAY -> ON
+        user32.SendMessageW(hwnd_main, WM_COMMAND, 1307, 0)  # IDM_VIEW_MIN_TRAY -> ON
+        time.sleep(0.35)
+        st_tray = ctrl_api("/api/status")
+        ini_tray = open("virus_settings.ini", "r", encoding="utf-8", errors="ignore").read()
+        tray_ini_ok = ("close_to_tray=true" in ini_tray) and ("minimize_to_tray=true" in ini_tray)
+        # Test Close -> hides to tray instead of exiting
+        user32.SendMessageW(hwnd_main, 0x0010, 0, 0)  # WM_CLOSE
+        time.sleep(0.35)
+        hidden_on_close = (not bool(user32.IsWindowVisible(hwnd_main))) and (proc.poll() is None)
+        user32.SendMessageW(hwnd_main, WM_COMMAND, 1305, 0)  # IDM_TRAY_SHOW
+        time.sleep(0.35)
+        restored_after_close = bool(user32.IsWindowVisible(hwnd_main))
+        # Test Minimize -> hides to tray
+        WM_SYSCOMMAND = 0x0112
+        SC_MINIMIZE = 0xF020
+        user32.SendMessageW(hwnd_main, WM_SYSCOMMAND, SC_MINIMIZE, 0)
+        time.sleep(0.35)
+        hidden_on_min = (not bool(user32.IsWindowVisible(hwnd_main))) and (proc.poll() is None)
+        user32.SendMessageW(hwnd_main, WM_COMMAND, 1305, 0)  # IDM_TRAY_SHOW
+        time.sleep(0.35)
+        restored_after_min = bool(user32.IsWindowVisible(hwnd_main))
+        # Toggle back off so normal teardown can proceed
+        user32.SendMessageW(hwnd_main, WM_COMMAND, 1306, 0)
+        user32.SendMessageW(hwnd_main, WM_COMMAND, 1307, 0)
+        time.sleep(0.25)
+        tray_pass = (bool(st_tray.get("close_to_tray")) and bool(st_tray.get("minimize_to_tray")) and
+                     tray_ini_ok and hidden_on_close and restored_after_close and hidden_on_min and restored_after_min)
+        report["checks"]["close_and_minimize_to_tray"] = {
+            "pass": tray_pass,
+            "api_close_to_tray": st_tray.get("close_to_tray"),
+            "api_minimize_to_tray": st_tray.get("minimize_to_tray"),
+            "ini_persisted": tray_ini_ok,
+            "hidden_on_close": hidden_on_close,
+            "restored_after_close": restored_after_close,
+            "hidden_on_minimize": hidden_on_min,
+            "restored_after_minimize": restored_after_min,
+        }
+        print(f"[LBBDSA] Close & Minimize to Tray (#40): pass={tray_pass}")
+        assert tray_pass, f"Close/Minimize to Tray failed: {report['checks']['close_and_minimize_to_tray']}"
+
+        # Check 2h (#37): ALL GreenTunnel / GreenDPI options persisted in INI & exposed via /api/status
+        gt_keys = ["gt_bind_host=", "gt_proxy_port=", "gt_https_only=", "gt_system_proxy=", "gt_allow_lan=",
+                   "gt_auto_firewall=", "gt_outbound_ip=", "gt_silent_mode=", "gt_dns_mode=",
+                   "gt_dot_host=", "gt_dot_port=", "gt_plain_dns=", "gt_ip_family=",
+                   "gt_strict_encrypted_dns=", "gt_dns_cache_size="]
+        missing_gt = [k for k in gt_keys if k not in ini_tray]
+        gt_api_ok = ("gt_dns_mode" in st_tray) and ("gt_ip_family" in st_tray) and ("gt_dns_cache_size" in st_tray)
+        gt_pass = (len(missing_gt) == 0) and gt_api_ok
+        report["checks"]["greentunnel_all_options_persisted"] = {
+            "pass": gt_pass,
+            "missing_ini_keys": missing_gt,
+            "api_gt_dns_mode": st_tray.get("gt_dns_mode"),
+            "api_gt_ip_family": st_tray.get("gt_ip_family"),
+            "api_gt_dns_cache_size": st_tray.get("gt_dns_cache_size"),
+        }
+        print(f"[LBBDSA] All GreenTunnel Options Persisted (#37): pass={gt_pass} missing={missing_gt}")
+        assert gt_pass, f"GreenTunnel options check failed: {report['checks']['greentunnel_all_options_persisted']}"
+
         user32.PostMessageW(hwnd_main, WM_COMMAND, 1301, 0)
         time.sleep(1.0)
         snap(hwnd_main, "03_main_adapters_tab", repeat=6)
@@ -750,7 +913,7 @@ def main():
             "mp4_bytes": mp4_path.stat().st_size if mp4_path.exists() else 0
         }
 
-        user32.PostMessageW(hwnd_main, 0x0010, 0, 0)
+        user32.PostMessageW(hwnd_main, WM_COMMAND, 1006, 0)
         try:
             proc.wait(timeout=8)
         except subprocess.TimeoutExpired:

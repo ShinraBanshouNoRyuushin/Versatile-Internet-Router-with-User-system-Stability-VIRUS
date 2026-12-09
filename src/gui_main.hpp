@@ -18,6 +18,8 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include <cctype>
+#include <unordered_map>
 #include <vector>
 
 namespace virus::ui {
@@ -28,7 +30,6 @@ enum CmdId : int {
     IDM_FILE_LOAD = 1002,
     IDM_FILE_SAVE = 1003,
     IDM_FILE_SAVE_AS = 1004,
-    IDM_FILE_ELEVATE = 1005,
     IDM_FILE_EXIT = 1006,
     IDM_PRIV_ADMIN = 1007,
     IDM_PRIV_SYSTEM = 1008,
@@ -55,6 +56,9 @@ enum CmdId : int {
     IDM_VIEW_STATS = 1302,
     IDM_VIEW_TOPMOST = 1303,
     IDM_VIEW_TRAY = 1304,
+    IDM_TRAY_SHOW = 1305,
+    IDM_VIEW_CLOSE_TRAY = 1306,
+    IDM_VIEW_MIN_TRAY = 1307,
 
     IDM_HELP_STABILITY = 1401,
     IDM_HELP_ABOUT = 1402,
@@ -78,6 +82,7 @@ public:
         if (br_header_) DeleteObject(br_header_);
         if (icon_big_) DestroyIcon(icon_big_);
         if (icon_small_) DestroyIcon(icon_small_);
+        if (img_apps_) ImageList_Destroy(img_apps_);
     }
 
     bool create(HINSTANCE hInst, int nCmdShow) {
@@ -155,7 +160,6 @@ private:
         AppendMenuW(m_file, MF_STRING, IDM_FILE_SAVE, L"&Save Profile");
         AppendMenuW(m_file, MF_STRING, IDM_FILE_SAVE_AS, L"Save / Export Profile &As...");
         AppendMenuW(m_file, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(m_file, MF_STRING, IDM_FILE_ELEVATE, L"&Restart as Administrator (Enable VIRUS-TUN)");
         HMENU m_priv = CreatePopupMenu();
         AppendMenuW(m_priv, MF_STRING, IDM_PRIV_ADMIN, L"&Administrator");
         AppendMenuW(m_priv, MF_STRING, IDM_PRIV_SYSTEM, L"NT AUTHORITY\\&SYSTEM");
@@ -193,7 +197,10 @@ private:
         AppendMenuW(m_view, MF_STRING, IDM_VIEW_ADAPTERS, L"Show &Adapters & Uplink Tab");
         AppendMenuW(m_view, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m_view, MF_STRING, IDM_VIEW_TOPMOST, L"&Always on Top");
-        AppendMenuW(m_view, MF_STRING, IDM_VIEW_TRAY, L"&Minimize to System Tray");
+        AppendMenuW(m_view, MF_STRING, IDM_VIEW_CLOSE_TRAY, L"&Close to System Tray");
+        AppendMenuW(m_view, MF_STRING, IDM_VIEW_MIN_TRAY, L"&Minimize to System Tray");
+        AppendMenuW(m_view, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m_view, MF_STRING, IDM_VIEW_TRAY, L"&Hide to Tray Now");
         AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(m_view), L"&View");
 
         HMENU m_help = CreatePopupMenu();
@@ -234,6 +241,7 @@ private:
                                     0, 0, 100, 100, hwnd_, reinterpret_cast<HMENU>(2001), hinst_, nullptr);
         ListView_SetExtendedListViewStyle(lv_conns_, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES);
         SendMessageW(lv_conns_, WM_SETFONT, reinterpret_cast<WPARAM>(font_ui_), TRUE);
+        init_app_icon_list();
         auto add_col = [](HWND lv, int idx, const wchar_t* title, int w) {
             LVCOLUMNW c{}; c.mask = LVCF_TEXT | LVCF_WIDTH; c.cx = w; c.pszText = const_cast<wchar_t*>(title);
             ListView_InsertColumn(lv, idx, &c);
@@ -384,6 +392,74 @@ private:
             : reinterpret_cast<MainWindow*>(GetWindowLongPtrW(h, GWLP_USERDATA));
         if (m == WM_NCCREATE) SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
         if (!self) return DefWindowProcW(h, m, w, l);
+        auto hit_test_tb = [&](int mx, int my, int& out_btn, int& out_priv) {
+            out_btn = -1;
+            out_priv = -1;
+            RECT rc{}; GetClientRect(h, &rc);
+            if (my >= 4 && my <= 32) {
+                auto btns = self->tb_buttons();
+                for (size_t i = 0; i < btns.size(); ++i) {
+                    if (mx >= btns[i].x && mx <= btns[i].x + btns[i].w) {
+                        out_btn = static_cast<int>(i);
+                        return;
+                    }
+                }
+                RECT sr = self->priv_slider_rect(rc.right);
+                if (mx >= sr.left && mx <= sr.right && my >= sr.top && my <= sr.bottom) {
+                    int seg_w = (sr.right - sr.left) / 3;
+                    out_priv = std::clamp<int>(static_cast<int>(mx - sr.left) / std::max(1, seg_w), 0, 2);
+                }
+            }
+        };
+
+        if (m == WM_MOUSEMOVE) {
+            if (!self->tb_tracking_mouse_) {
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, h, 0};
+                TrackMouseEvent(&tme);
+                self->tb_tracking_mouse_ = true;
+            }
+            int mx = static_cast<int>(static_cast<short>(LOWORD(l)));
+            int my = static_cast<int>(static_cast<short>(HIWORD(l)));
+            int nb = -1, np = -1;
+            hit_test_tb(mx, my, nb, np);
+            if (nb != self->tb_hover_idx_ || np != self->priv_hover_idx_) {
+                self->tb_hover_idx_ = nb;
+                self->priv_hover_idx_ = np;
+                InvalidateRect(h, nullptr, FALSE);
+            }
+            return 0;
+        }
+        if (m == WM_MOUSELEAVE) {
+            self->tb_tracking_mouse_ = false;
+            if (self->tb_hover_idx_ != -1 || self->priv_hover_idx_ != -1 ||
+                self->tb_press_idx_ != -1 || self->priv_press_idx_ != -1) {
+                self->tb_hover_idx_ = -1;
+                self->priv_hover_idx_ = -1;
+                self->tb_press_idx_ = -1;
+                self->priv_press_idx_ = -1;
+                InvalidateRect(h, nullptr, FALSE);
+            }
+            return 0;
+        }
+        if (m == WM_SETCURSOR) {
+            if (self->tb_hover_idx_ >= 0 || self->priv_hover_idx_ >= 0) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
+            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+            return TRUE;
+        }
+        if (m == WM_LBUTTONDOWN) {
+            int mx = static_cast<int>(static_cast<short>(LOWORD(l)));
+            int my = static_cast<int>(static_cast<short>(HIWORD(l)));
+            int nb = -1, np = -1;
+            hit_test_tb(mx, my, nb, np);
+            self->tb_press_idx_ = nb;
+            self->priv_press_idx_ = np;
+            if (nb >= 0 || np >= 0) SetCapture(h);
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
         if (m == WM_PAINT) {
             PAINTSTRUCT ps{};
             HDC hdc = BeginPaint(h, &ps);
@@ -404,42 +480,70 @@ private:
             sf.SetAlignment(Gdiplus::StringAlignmentCenter);
             sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
 
-            for (const auto& b : self->tb_buttons()) {
+            auto btns = self->tb_buttons();
+            for (size_t idx = 0; idx < btns.size(); ++idx) {
+                const auto& b = btns[idx];
+                bool is_hover = (static_cast<int>(idx) == self->tb_hover_idx_);
+                bool is_press = (static_cast<int>(idx) == self->tb_press_idx_ && is_hover);
                 Gdiplus::RectF r(static_cast<Gdiplus::REAL>(b.x), 4.0f, static_cast<Gdiplus::REAL>(b.w), 28.0f);
                 bool is_mode = (b.cmd == IDM_PROF_BYPASS);
                 bool is_dpi = (b.cmd == IDM_PROF_ADAPTER_DPI);
                 bool is_sb = (b.cmd == IDM_PROF_SINGBOX_CFG);
-                Gdiplus::Color fill = Gdiplus::Color(255, 255, 255, 255);
-                Gdiplus::Color border = Gdiplus::Color(255, 180, 192, 210);
+
+                Gdiplus::Color fill_top = Gdiplus::Color(255, 255, 255, 255);
+                Gdiplus::Color fill_bot = Gdiplus::Color(255, 242, 246, 252);
+                Gdiplus::Color border = Gdiplus::Color(255, 176, 188, 206);
                 Gdiplus::Color text_c = Gdiplus::Color(255, 28, 36, 48);
+
                 if (is_dpi && self->engine_.get_app_settings().dpi_enabled) {
-                    fill = Gdiplus::Color(255, 228, 244, 252);
-                    border = Gdiplus::Color(255, 36, 132, 196);
-                    text_c = Gdiplus::Color(255, 12, 78, 130);
+                    fill_top = is_press ? Gdiplus::Color(255, 186, 224, 248) : (is_hover ? Gdiplus::Color(255, 206, 236, 254) : Gdiplus::Color(255, 234, 247, 255));
+                    fill_bot = is_press ? Gdiplus::Color(255, 168, 212, 242) : (is_hover ? Gdiplus::Color(255, 184, 226, 250) : Gdiplus::Color(255, 214, 238, 252));
+                    border = is_hover ? Gdiplus::Color(255, 14, 108, 178) : Gdiplus::Color(255, 36, 132, 196);
+                    text_c = Gdiplus::Color(255, 10, 68, 118);
                 } else if (is_sb) {
-                    fill = Gdiplus::Color(255, 236, 234, 254);
-                    border = Gdiplus::Color(255, 98, 76, 210);
-                    text_c = Gdiplus::Color(255, 58, 36, 152);
+                    fill_top = is_press ? Gdiplus::Color(255, 206, 200, 252) : (is_hover ? Gdiplus::Color(255, 222, 218, 255) : Gdiplus::Color(255, 240, 238, 255));
+                    fill_bot = is_press ? Gdiplus::Color(255, 192, 184, 248) : (is_hover ? Gdiplus::Color(255, 204, 198, 252) : Gdiplus::Color(255, 226, 222, 252));
+                    border = is_hover ? Gdiplus::Color(255, 76, 52, 196) : Gdiplus::Color(255, 98, 76, 210);
+                    text_c = Gdiplus::Color(255, 52, 30, 146);
                 } else if (is_mode) {
                     if (self->engine_.is_direct_bypass()) {
-                        fill = Gdiplus::Color(255, 255, 243, 205);
-                        border = Gdiplus::Color(255, 210, 150, 20);
-                        text_c = Gdiplus::Color(255, 128, 82, 0);
+                        fill_top = is_press ? Gdiplus::Color(255, 252, 222, 148) : (is_hover ? Gdiplus::Color(255, 255, 234, 176) : Gdiplus::Color(255, 255, 246, 216));
+                        fill_bot = is_press ? Gdiplus::Color(255, 246, 208, 126) : (is_hover ? Gdiplus::Color(255, 252, 222, 152) : Gdiplus::Color(255, 252, 236, 190));
+                        border = is_hover ? Gdiplus::Color(255, 188, 124, 10) : Gdiplus::Color(255, 210, 150, 20);
+                        text_c = Gdiplus::Color(255, 120, 74, 0);
                     } else {
-                        fill = Gdiplus::Color(255, 224, 246, 232);
-                        border = Gdiplus::Color(255, 45, 155, 85);
-                        text_c = Gdiplus::Color(255, 16, 102, 48);
+                        fill_top = is_press ? Gdiplus::Color(255, 176, 232, 196) : (is_hover ? Gdiplus::Color(255, 198, 242, 214) : Gdiplus::Color(255, 230, 250, 236));
+                        fill_bot = is_press ? Gdiplus::Color(255, 158, 222, 182) : (is_hover ? Gdiplus::Color(255, 176, 232, 198) : Gdiplus::Color(255, 210, 242, 222));
+                        border = is_hover ? Gdiplus::Color(255, 22, 128, 62) : Gdiplus::Color(255, 45, 155, 85);
+                        text_c = Gdiplus::Color(255, 12, 92, 42);
                     }
+                } else if (is_press) {
+                    fill_top = Gdiplus::Color(255, 196, 220, 252);
+                    fill_bot = Gdiplus::Color(255, 178, 208, 248);
+                    border = Gdiplus::Color(255, 30, 96, 210);
+                    text_c = Gdiplus::Color(255, 14, 52, 126);
+                } else if (is_hover) {
+                    fill_top = Gdiplus::Color(255, 232, 244, 255);
+                    fill_bot = Gdiplus::Color(255, 208, 230, 255);
+                    border = Gdiplus::Color(255, 48, 118, 232);
+                    text_c = Gdiplus::Color(255, 18, 64, 148);
                 }
-                Gdiplus::SolidBrush br(fill);
-                Gdiplus::Pen pn(border);
+
+                Gdiplus::LinearGradientBrush br(Gdiplus::Point(b.x, 4), Gdiplus::Point(b.x, 32), fill_top, fill_bot);
+                Gdiplus::Pen pn(border, (is_hover || is_press) ? 1.5f : 1.0f);
                 g.FillRectangle(&br, r);
                 g.DrawRectangle(&pn, r);
+                if (!is_press) {
+                    Gdiplus::Pen shadow(Gdiplus::Color(60, 120, 140, 170), 1.0f);
+                    g.DrawLine(&shadow, r.X + 1.0f, r.Y + r.Height + 1.0f, r.X + r.Width - 1.0f, r.Y + r.Height + 1.0f);
+                }
+                Gdiplus::RectF tr = r;
+                if (is_press) { tr.Y += 1.0f; }
                 Gdiplus::SolidBrush tb(text_c);
-                g.DrawString(b.label, -1, is_mode ? &font_b : &font, r, &sf, &tb);
+                g.DrawString(b.label, -1, (is_mode || is_hover) ? &font_b : &font, tr, &sf, &tb);
             }
 
-            // Draw VOID-style Interactive Tri-Slider: Admin | SYSTEM | TI (#28)
+            // Draw VOID-style Interactive Tri-Slider: Admin | SYSTEM | TI (#28, hover #41)
             {
                 RECT sr = self->priv_slider_rect(rc.right);
                 int sx = sr.left, sy = sr.top, sw = sr.right - sr.left, sh = sr.bottom - sr.top;
@@ -449,9 +553,15 @@ private:
                 bool elev = is_process_elevated();
 
                 Gdiplus::SolidBrush track_bg(Gdiplus::Color(255, 222, 228, 238));
-                Gdiplus::Pen track_bd(Gdiplus::Color(255, 165, 178, 198));
+                Gdiplus::Pen track_bd(self->priv_hover_idx_ >= 0 ? Gdiplus::Color(255, 52, 112, 212) : Gdiplus::Color(255, 165, 178, 198),
+                                      self->priv_hover_idx_ >= 0 ? 1.5f : 1.0f);
                 g.FillRectangle(&track_bg, sx, sy, sw, sh);
-                g.DrawRectangle(&track_bd, sx, sy, sw, sh);
+
+                // Hover highlight on inactive tri-slider segment
+                if (self->priv_hover_idx_ >= 0 && self->priv_hover_idx_ != active_idx) {
+                    Gdiplus::SolidBrush hbr(Gdiplus::Color(255, 202, 216, 238));
+                    g.FillRectangle(&hbr, sx + self->priv_hover_idx_ * seg_w + 2, sy + 2, seg_w - 4, sh - 4);
+                }
 
                 // Active thumb fill (Steel Blue = Admin, Amber = SYSTEM, Crimson = TI, Slate = Unelevated)
                 Gdiplus::Color thumb_c = !elev
@@ -461,6 +571,7 @@ private:
                           : Gdiplus::Color(255, 185, 28, 28)));
                 Gdiplus::SolidBrush thumb_br(thumb_c);
                 g.FillRectangle(&thumb_br, sx + active_idx * seg_w + 2, sy + 2, seg_w - 4, sh - 4);
+                g.DrawRectangle(&track_bd, sx, sy, sw, sh);
 
                 const wchar_t* labels[3] = {L"Admin", L"SYSTEM", L"TI"};
                 Gdiplus::Font font_s(L"Segoe UI", 8.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
@@ -477,20 +588,23 @@ private:
             return 0;
         }
         if (m == WM_LBUTTONUP) {
-            int mx = static_cast<int>(LOWORD(l));
-            RECT rc{}; GetClientRect(h, &rc);
-            RECT sr = self->priv_slider_rect(rc.right);
-            if (mx >= sr.left && mx <= sr.right) {
-                int seg_w = (sr.right - sr.left) / 3;
-                int idx = std::clamp(static_cast<int>(mx - sr.left) / std::max(1, seg_w), 0, 2);
-                int cmd = (idx == 0) ? IDM_PRIV_ADMIN : (idx == 1 ? IDM_PRIV_SYSTEM : IDM_PRIV_TI);
+            if (GetCapture() == h) ReleaseCapture();
+            int mx = static_cast<int>(static_cast<short>(LOWORD(l)));
+            int my = static_cast<int>(static_cast<short>(HIWORD(l)));
+            int nb = -1, np = -1;
+            hit_test_tb(mx, my, nb, np);
+            self->tb_press_idx_ = -1;
+            self->priv_press_idx_ = -1;
+            InvalidateRect(h, nullptr, FALSE);
+            if (np >= 0) {
+                int cmd = (np == 0) ? IDM_PRIV_ADMIN : (np == 1 ? IDM_PRIV_SYSTEM : IDM_PRIV_TI);
                 SendMessageW(self->hwnd_, WM_COMMAND, static_cast<WPARAM>(cmd), 0);
                 return 0;
             }
-            for (const auto& b : self->tb_buttons()) {
-                if (mx >= b.x && mx <= b.x + b.w) {
-                    SendMessageW(self->hwnd_, WM_COMMAND, static_cast<WPARAM>(b.cmd), 0);
-                    break;
+            if (nb >= 0) {
+                auto btns = self->tb_buttons();
+                if (static_cast<size_t>(nb) < btns.size()) {
+                    SendMessageW(self->hwnd_, WM_COMMAND, static_cast<WPARAM>(btns[static_cast<size_t>(nb)].cmd), 0);
                 }
             }
             return 0;
@@ -587,7 +701,7 @@ private:
         auto now = std::chrono::steady_clock::now();
         for (size_t i = 0; i < show_n; ++i) {
             const auto& c = conn_cache_[i];
-            std::string app = c.app_name + (c.is_64bit ? " *64" : "") + (c.pid ? " (" + std::to_string(c.pid) + ")" : "");
+            std::string app = c.app_name + (c.pid ? (c.is_64bit ? " *64 (" : " (") + std::to_string(c.pid) + ")" : "");
             std::string tgt = c.target_host + ":" + std::to_string(c.target_port);
             auto ref_tp = (c.status == ConnStatus::ACTIVE || c.status == ConnStatus::CONNECTING) ? now : c.end_tp;
             auto sec = std::chrono::duration_cast<std::chrono::seconds>(ref_tp - c.start_tp).count();
@@ -599,11 +713,13 @@ private:
             std::wstring w0 = utf8_to_wide(app), w1 = utf8_to_wide(tgt), w2 = utf8_to_wide(ts.str()),
                          w3 = utf8_to_wide(rp), w4 = utf8_to_wide(format_bytes(c.bytes_sent)),
                          w5 = utf8_to_wide(format_bytes(c.bytes_recv)), w6 = utf8_to_wide(c.protocol);
+            int icon_idx = get_app_icon_index(c.process_path, c.app_name, c.pid);
             if (static_cast<int>(i) >= cur_cnt) {
-                LVITEMW it{}; it.mask = LVIF_TEXT; it.iItem = static_cast<int>(i); it.pszText = w0.data();
+                LVITEMW it{}; it.mask = LVIF_TEXT | LVIF_IMAGE; it.iItem = static_cast<int>(i); it.iImage = icon_idx; it.pszText = w0.data();
                 ListView_InsertItem(lv_conns_, &it);
             } else {
-                ListView_SetItemText(lv_conns_, static_cast<int>(i), 0, w0.data());
+                LVITEMW it{}; it.mask = LVIF_TEXT | LVIF_IMAGE; it.iItem = static_cast<int>(i); it.iSubItem = 0; it.iImage = icon_idx; it.pszText = w0.data();
+                ListView_SetItem(lv_conns_, &it);
             }
             ListView_SetItemText(lv_conns_, static_cast<int>(i), 1, w1.data());
             ListView_SetItemText(lv_conns_, static_cast<int>(i), 2, w2.data());
@@ -725,6 +841,9 @@ private:
         CheckMenuItem(menu_, IDM_PRIV_ADMIN,  pl == PrivilegeLevel::Admin ? MF_CHECKED : MF_UNCHECKED);
         CheckMenuItem(menu_, IDM_PRIV_SYSTEM, pl == PrivilegeLevel::System ? MF_CHECKED : MF_UNCHECKED);
         CheckMenuItem(menu_, IDM_PRIV_TI,     pl == PrivilegeLevel::TrustedInstaller ? MF_CHECKED : MF_UNCHECKED);
+        CheckMenuItem(menu_, IDM_VIEW_TOPMOST, topmost_ ? MF_CHECKED : MF_UNCHECKED);
+        CheckMenuItem(menu_, IDM_VIEW_CLOSE_TRAY, settings_.close_to_tray ? MF_CHECKED : MF_UNCHECKED);
+        CheckMenuItem(menu_, IDM_VIEW_MIN_TRAY, settings_.minimize_to_tray ? MF_CHECKED : MF_UNCHECKED);
 
         std::wstring title = L"VIRUS — " + utf8_to_wide(prof.profile_name) + L".ppx [Versatile Internet Router with User-system Stability]";
         SetWindowTextW(hwnd_, title.c_str());
@@ -853,13 +972,15 @@ private:
 
             case WM_TRAYICON:
                 if (l == WM_LBUTTONUP || l == WM_LBUTTONDBLCLK) {
-                    ShowWindow(hwnd_, SW_RESTORE);
-                    SetForegroundWindow(hwnd_);
+                    restore_from_tray();
                 } else if (l == WM_RBUTTONUP) {
                     POINT pt{}; GetCursorPos(&pt);
                     HMENU pm = CreatePopupMenu();
-                    AppendMenuW(pm, MF_STRING, IDM_VIEW_STATS, L"Show VIRUS");
+                    AppendMenuW(pm, MF_STRING, IDM_TRAY_SHOW, L"Show VIRUS");
                     AppendMenuW(pm, MF_STRING, IDM_PROF_BYPASS, engine_.is_direct_bypass() ? L"Switch to Active Routing" : L"Switch to Direct Bypass");
+                    AppendMenuW(pm, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(pm, MF_STRING | (settings_.close_to_tray ? MF_CHECKED : MF_UNCHECKED), IDM_VIEW_CLOSE_TRAY, L"Close to System Tray");
+                    AppendMenuW(pm, MF_STRING | (settings_.minimize_to_tray ? MF_CHECKED : MF_UNCHECKED), IDM_VIEW_MIN_TRAY, L"Minimize to System Tray");
                     AppendMenuW(pm, MF_SEPARATOR, 0, nullptr);
                     AppendMenuW(pm, MF_STRING, IDM_FILE_EXIT, L"Exit VIRUS");
                     SetForegroundWindow(hwnd_);
@@ -943,17 +1064,13 @@ private:
                     }
                     return 0;
                 }
-                if (id == IDM_FILE_ELEVATE) {
-                    relaunch_with_privilege(PrivilegeLevel::Admin);
-                    return 0;
-                }
                 if (id == IDM_PRIV_ADMIN || id == IDM_PRIV_SYSTEM || id == IDM_PRIV_TI) {
                     PrivilegeLevel tgt = (id == IDM_PRIV_ADMIN) ? PrivilegeLevel::Admin
                                        : (id == IDM_PRIV_SYSTEM ? PrivilegeLevel::System : PrivilegeLevel::TrustedInstaller);
                     handle_privilege_switch(tgt);
                     return 0;
                 }
-                if (id == IDM_FILE_EXIT) { persist_settings(); DestroyWindow(hwnd_); return 0; }
+                if (id == IDM_FILE_EXIT) { force_exit_ = true; persist_settings(); DestroyWindow(hwnd_); return 0; }
                 if (id == IDM_PROF_PROXIES) {
                     auto prof = engine_.get_profile();
                     if (show_proxy_servers_dialog(hwnd_, prof, engine_.adapters().active_uplink_if_index())) {
@@ -1033,28 +1150,47 @@ private:
                     SendMessageW(lb_output_, LB_RESETCONTENT, 0, 0);
                     return 0;
                 }
+                if (id == IDM_TRAY_SHOW) {
+                    restore_from_tray();
+                    return 0;
+                }
                 if (id == IDM_VIEW_STATS) {
-                    ShowWindow(hwnd_, SW_RESTORE);
                     TabCtrl_SetCurSel(tab_right_, 0);
                     ShowWindow(lv_stats_, SW_SHOW);
                     ShowWindow(lv_adapters_, SW_HIDE);
+                    persist_settings();
                     return 0;
                 }
                 if (id == IDM_VIEW_ADAPTERS) {
                     TabCtrl_SetCurSel(tab_right_, 1);
                     ShowWindow(lv_stats_, SW_HIDE);
                     ShowWindow(lv_adapters_, SW_SHOW);
+                    persist_settings();
                     return 0;
                 }
                 if (id == IDM_VIEW_TOPMOST) {
                     topmost_ = !topmost_;
                     SetWindowPos(hwnd_, topmost_ ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-                    CheckMenuItem(menu_, IDM_VIEW_TOPMOST, topmost_ ? MF_CHECKED : MF_UNCHECKED);
+                    sync_menu_checks();
+                    persist_settings();
+                    return 0;
+                }
+                if (id == IDM_VIEW_CLOSE_TRAY) {
+                    settings_.close_to_tray = !settings_.close_to_tray;
+                    engine_.apply_app_settings(settings_, false);
+                    sync_menu_checks();
+                    persist_settings();
+                    return 0;
+                }
+                if (id == IDM_VIEW_MIN_TRAY) {
+                    settings_.minimize_to_tray = !settings_.minimize_to_tray;
+                    engine_.apply_app_settings(settings_, false);
+                    sync_menu_checks();
                     persist_settings();
                     return 0;
                 }
                 if (id == IDM_VIEW_TRAY) {
-                    ShowWindow(hwnd_, SW_HIDE);
+                    hide_to_tray();
                     return 0;
                 }
                 if (id == IDM_HELP_STABILITY) {
@@ -1109,7 +1245,18 @@ private:
                 break;
             }
 
+            case WM_SYSCOMMAND:
+                if ((w & 0xFFF0) == SC_MINIMIZE && settings_.minimize_to_tray) {
+                    hide_to_tray();
+                    return 0;
+                }
+                break;
+
             case WM_CLOSE:
+                if (settings_.close_to_tray && !force_exit_) {
+                    hide_to_tray();
+                    return 0;
+                }
                 persist_settings();
                 DestroyWindow(hwnd_);
                 return 0;
@@ -1121,6 +1268,85 @@ private:
                 return 0;
         }
         return DefWindowProcW(h, m, w, l);
+    }
+
+    void init_app_icon_list() {
+        img_apps_ = ImageList_Create(16, 16, ILC_COLOR32 | ILC_MASK, 32, 32);
+        if (!img_apps_) return;
+        SHFILEINFOW sfi{};
+        HICON def_ico = nullptr;
+        if (SHGetFileInfoW(L".exe", FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi),
+                           SHGFI_USEFILEATTRIBUTES | SHGFI_ICON | SHGFI_SMALLICON) && sfi.hIcon) {
+            def_ico = sfi.hIcon;
+        } else {
+            def_ico = LoadIconW(nullptr, IDI_APPLICATION);
+        }
+        if (def_ico) {
+            ImageList_AddIcon(img_apps_, def_ico);
+            if (sfi.hIcon) DestroyIcon(sfi.hIcon);
+        }
+        ListView_SetImageList(lv_conns_, img_apps_, LVSIL_SMALL);
+        engine_.set_ui_app_icons_count(ImageList_GetImageCount(img_apps_));
+    }
+
+    int get_app_icon_index(const std::string& process_path, const std::string& app_name, uint32_t pid) {
+        if (!img_apps_) return 0;
+        std::string key = !process_path.empty() ? process_path : app_name;
+        std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (key.empty()) return 0;
+        auto it = app_icon_cache_.find(key);
+        if (it != app_icon_cache_.end()) return it->second;
+
+        std::wstring wpath;
+        if (!process_path.empty()) {
+            wpath = utf8_to_wide(process_path);
+        } else if (pid != 0) {
+            HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (hp) {
+                wchar_t buf[MAX_PATH * 2] = {};
+                DWORD sz = MAX_PATH * 2;
+                if (QueryFullProcessImageNameW(hp, 0, buf, &sz) && sz > 0) wpath.assign(buf, sz);
+                CloseHandle(hp);
+            }
+        }
+        if (wpath.empty() && !app_name.empty()) {
+            std::wstring wapp = utf8_to_wide(app_name);
+            wchar_t found[MAX_PATH * 2] = {};
+            if (SearchPathW(nullptr, wapp.c_str(), nullptr, MAX_PATH * 2, found, nullptr) > 0) {
+                wpath = found;
+            }
+        }
+
+        int icon_idx = 0;
+        if (!wpath.empty()) {
+            SHFILEINFOW sfi{};
+            if (SHGetFileInfoW(wpath.c_str(), 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON) && sfi.hIcon) {
+                int added = ImageList_AddIcon(img_apps_, sfi.hIcon);
+                DestroyIcon(sfi.hIcon);
+                if (added >= 0) {
+                    icon_idx = added;
+                    engine_.set_ui_app_icons_count(ImageList_GetImageCount(img_apps_));
+                }
+            }
+        }
+        if (app_icon_cache_.size() > 512) app_icon_cache_.clear();
+        app_icon_cache_[key] = icon_idx;
+        return icon_idx;
+    }
+
+    void hide_to_tray() {
+        was_maximized_ = (IsZoomed(hwnd_) != FALSE);
+        persist_settings();
+        ShowWindow(hwnd_, SW_HIDE);
+    }
+
+    void restore_from_tray() {
+        if (!IsWindowVisible(hwnd_)) {
+            ShowWindow(hwnd_, (was_maximized_ || settings_.win_maximized) ? SW_SHOWMAXIMIZED : SW_SHOW);
+        } else if (IsIconic(hwnd_)) {
+            ShowWindow(hwnd_, SW_RESTORE);
+        }
+        SetForegroundWindow(hwnd_);
     }
 
     void relaunch_with_privilege(PrivilegeLevel target) {
@@ -1169,8 +1395,17 @@ private:
     HBRUSH br_header_ = nullptr;
     HICON icon_big_ = nullptr, icon_small_ = nullptr;
     NOTIFYICONDATAW nid_{};
+    HIMAGELIST img_apps_ = nullptr;
+    std::unordered_map<std::string, int> app_icon_cache_;
     bool tray_added_ = false;
     bool topmost_ = false;
+    bool was_maximized_ = false;
+    bool force_exit_ = false;
+    int tb_hover_idx_ = -1;
+    int tb_press_idx_ = -1;
+    int priv_hover_idx_ = -1;
+    int priv_press_idx_ = -1;
+    bool tb_tracking_mouse_ = false;
     uint64_t last_log_seq_ = 0;
     uint64_t tick_counter_ = 0;
     std::vector<ConnectionRecord> conn_cache_;

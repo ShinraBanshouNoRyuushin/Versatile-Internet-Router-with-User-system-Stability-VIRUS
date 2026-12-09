@@ -930,6 +930,7 @@ inline bool run_singbox_check(const std::string& exe_dir, const std::string& jso
 struct ClashConnSnapshot {
     std::string id;
     std::string app_name;
+    std::string process_path;
     std::string target_host;
     uint16_t target_port = 0;
     std::string network = "TCP";
@@ -938,6 +939,128 @@ struct ClashConnSnapshot {
     uint64_t upload = 0;
     uint64_t download = 0;
 };
+
+// Decode RFC 8259 JSON string escapes including \uXXXX (fixes \u003e -> '>' mangling, #36)
+inline std::string json_unescape_string(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    auto hex_val = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+        if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+        return -1;
+    };
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '\\' && i + 1 < raw.size()) {
+            char next = raw[++i];
+            switch (next) {
+                case '\\': out.push_back('\\'); break;
+                case '"':  out.push_back('"'); break;
+                case '/':  out.push_back('/'); break;
+                case 'b':  out.push_back('\b'); break;
+                case 'f':  out.push_back('\f'); break;
+                case 'n':  out.push_back('\n'); break;
+                case 'r':  out.push_back('\r'); break;
+                case 't':  out.push_back('\t'); break;
+                case 'u': {
+                    if (i + 4 < raw.size()) {
+                        int h0 = hex_val(raw[i + 1]);
+                        int h1 = hex_val(raw[i + 2]);
+                        int h2 = hex_val(raw[i + 3]);
+                        int h3 = hex_val(raw[i + 4]);
+                        if (h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0) {
+                            uint32_t cp = static_cast<uint32_t>((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
+                            i += 4;
+                            if (cp < 0x80) {
+                                out.push_back(static_cast<char>(cp));
+                            } else if (cp < 0x800) {
+                                out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+                                out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                            } else {
+                                out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                                out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                                out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                            }
+                            break;
+                        }
+                    }
+                    out.push_back('u');
+                    break;
+                }
+                default: out.push_back(next); break;
+            }
+        } else {
+            out.push_back(raw[i]);
+        }
+    }
+    return out;
+}
+
+// Convert raw sing-box internal rule string (e.g. "network=udp => route(direct)") into a clean Proxifier-style rule name (#36)
+inline std::string format_clash_rule_display(const std::string& raw_rule,
+                                             const std::string& app_name,
+                                             const ProxifierProfile& prof) {
+    std::string r = raw_rule;
+    // Strip any leftover "=u003e" or "=>" routing suffix
+    size_t arrow = r.find("=>");
+    if (arrow != std::string::npos) r = r.substr(0, arrow);
+    while (!r.empty() && std::isspace(static_cast<unsigned char>(r.back()))) r.pop_back();
+    while (!r.empty() && std::isspace(static_cast<unsigned char>(r.front()))) r.erase(r.begin());
+
+    if (r.empty() || r == "final" || r == "Default") return "Default";
+    if (r.find("ip_is_private=true") != std::string::npos) return "Local / Private Network";
+    if (r.find("network=udp") != std::string::npos) return "UDP Direct";
+    if (r.find("protocol=dns") != std::string::npos || r.find("hijack-dns") != std::string::npos) return "DNS (Encrypted DoH)";
+    if (r.find("VIRUS.exe") != std::string::npos || r.find("sing-box.exe") != std::string::npos) return "Loop Guard (VIRUS)";
+
+    // Match against active .ppx rules by process name when sing-box matched a process_path_regex rule
+    if (!app_name.empty()) {
+        std::string al = AdapterMonitor::to_lower_copy(app_name);
+        for (const auto& pr : prof.rules) {
+            if (!pr.enabled) continue;
+            for (const auto& app : match::split_semicolon(pr.applications)) {
+                std::string bl = AdapterMonitor::to_lower_copy(app);
+                size_t sl = bl.find_last_of("\\/");
+                if (sl != std::string::npos) bl = bl.substr(sl + 1);
+                if (!bl.empty() && bl != "*" && bl == al) {
+                    return pr.name.empty() ? "App Rule" : pr.name;
+                }
+            }
+        }
+    }
+    if (r.find("process_path_regex=") != std::string::npos) return "Application Rule";
+    if (r.find("domain_suffix=") != std::string::npos || r.find("domain=") != std::string::npos) return "Domain Rule";
+    if (r.find("ip_cidr=") != std::string::npos) return "IP / CIDR Rule";
+    if (r.find("port=") != std::string::npos || r.find("port_range=") != std::string::npos) return "Port Rule";
+    return r;
+}
+
+// Map sing-box internal outbound tags ("direct", "virus-dpi", "adapter-N", "proxy-N") to friendly adapter/proxy names (#36)
+inline std::string format_clash_outbound_display(const std::string& outbound,
+                                                 const ProxifierProfile& prof,
+                                                 const AppSettings& settings,
+                                                 const std::string& active_uplink_name,
+                                                 const std::map<std::string, std::string>& adapter_tags) {
+    if (outbound == "virus-dpi") {
+        return settings.effective_adapter_name() + " (GreenDPI)";
+    }
+    if (outbound == "direct" || outbound.empty()) {
+        return active_uplink_name.empty() ? "Direct" : ("Direct (" + active_uplink_name + ")");
+    }
+    auto ait = adapter_tags.find(outbound);
+    if (ait != adapter_tags.end() && !ait->second.empty()) {
+        return "Direct (" + ait->second + ")";
+    }
+    if (outbound.rfind("proxy-", 0) == 0) {
+        try {
+            int pid = std::stoi(outbound.substr(6));
+            if (const auto* px = prof.find_proxy(pid)) {
+                return "Proxy " + proxy_type_to_string(px->type) + " " + px->address + ":" + std::to_string(px->port);
+            }
+        } catch (...) {}
+    }
+    return outbound;
+}
 
 class SingBoxBridge {
 public:
@@ -1006,7 +1129,7 @@ public:
         if (!is_process_elevated()) {
             set_status("TUN Standby (Needs Admin) — Mixed Proxy Active");
             emit_log(2, "[Sing-box] Administrator privileges are required to create " + active_adapter_name_ +
-                        " (wintun.dll). Use File -> Restart as Administrator for full system-wide routing.");
+                        " (wintun.dll). Use the Admin / SYSTEM / TI privilege slider in the top-right toolbar.");
             return false;
         }
 
@@ -1040,7 +1163,7 @@ public:
                     ", rules=" + std::to_string(prof.rules.size()) + ", 0 custom WFP drivers)");
 
         want_running_.store(true, std::memory_order_release);
-        ensure_singbox_firewall_rule(singbox_exe_);
+        if (settings.gt_auto_firewall) ensure_singbox_firewall_rule(singbox_exe_);
         cleanup_stale_singbox_processes();
         if (!spawn_once()) {
             want_running_.store(false, std::memory_order_release);
@@ -1153,19 +1276,18 @@ public:
             while (p < j.size() && j[p] == ' ') ++p;
             if (p >= j.size() || j[p] != '"') return {};
             ++p;
-            std::string res;
-            while (p < j.size() && j[p] != '"') {
+            std::string raw;
+            while (p < j.size()) {
                 if (j[p] == '\\' && p + 1 < j.size()) {
-                    ++p;
-                    if (j[p] == '\\' || j[p] == '"') res.push_back(j[p]);
-                    else if (j[p] == 'n') res.push_back('\n');
-                    else res.push_back(j[p]);
-                } else {
-                    res.push_back(j[p]);
+                    raw.push_back(j[p]);
+                    raw.push_back(j[p + 1]);
+                    p += 2;
+                    continue;
                 }
-                ++p;
+                if (j[p] == '"') break;
+                raw.push_back(j[p++]);
             }
-            return res;
+            return json_unescape_string(raw);
         };
 
         out_download_total = extract_u64(body, "downloadTotal");
@@ -1222,10 +1344,13 @@ public:
             c.target_host = !host.empty() ? host : dst_ip;
             c.target_port = static_cast<uint16_t>(extract_u64(obj, "destinationPort"));
 
+            std::string proc_path = extract_str(obj, "processPath");
             std::string proc = extract_str(obj, "process");
-            if (proc.empty()) proc = extract_str(obj, "processPath");
-            size_t sl = proc.find_last_of("\\/");
-            c.app_name = (sl == std::string::npos) ? proc : proc.substr(sl + 1);
+            if (proc_path.empty() && proc.find_first_of("\\/") != std::string::npos) proc_path = proc;
+            c.process_path = proc_path;
+            std::string basis = !proc.empty() ? proc : proc_path;
+            size_t sl = basis.find_last_of("\\/");
+            c.app_name = (sl == std::string::npos) ? basis : basis.substr(sl + 1);
             if (c.app_name.empty()) c.app_name = "System/TUN";
 
             c.rule_name = extract_str(obj, "rule");
@@ -1290,8 +1415,48 @@ public:
     }
 
 private:
+public:
+    std::map<std::string, std::string> active_adapter_tags() const {
+        std::lock_guard lk(st_mu_);
+        return active_adapter_tags_;
+    }
+
+    std::string active_uplink_name() const {
+        std::lock_guard lk(st_mu_);
+        return active_uplink_name_;
+    }
+
+private:
     bool write_config(const ProxifierProfile& prof, bool direct_bypass, const std::vector<AdapterInfo>& adapters,
                       const AppSettings& settings) {
+        {
+            std::lock_guard lk(st_mu_);
+            active_adapter_tags_.clear();
+            active_uplink_name_.clear();
+            for (const auto& a : adapters) {
+                if (a.is_active_uplink && !a.is_virus_tun) { active_uplink_name_ = a.friendly_name; break; }
+            }
+            if (active_uplink_name_.empty()) {
+                for (const auto& a : adapters) {
+                    if (a.is_up && !a.is_virtual && !a.is_virus_tun) { active_uplink_name_ = a.friendly_name; break; }
+                }
+            }
+            std::map<std::string, std::string> seen;
+            int seq = 0;
+            for (const auto& r : prof.rules) {
+                if (!r.enabled || r.action_type != ActionType::DIRECT || r.bind_interface.empty()) continue;
+                if (sb_detail::is_virus_dpi_adapter_ref(r.bind_interface, settings)) continue;
+                std::string exact_if;
+                if (sb_detail::resolve_adapter_up(r.bind_interface, adapters, exact_if)) {
+                    std::string key = AdapterMonitor::to_lower_copy(exact_if);
+                    if (seen.find(key) == seen.end()) {
+                        std::string tag = "adapter-" + std::to_string(++seq);
+                        seen[key] = tag;
+                        active_adapter_tags_[tag] = exact_if;
+                    }
+                }
+            }
+        }
         std::string js = generate_singbox_config_json(prof, direct_bypass, adapters, settings);
         std::ofstream f(sb_detail::utf8_fs_path(config_path_), std::ios::binary | std::ios::trunc);
         if (!f) return false;
@@ -1542,6 +1707,8 @@ private:
     std::thread log_tailer_;
     mutable std::mutex st_mu_;
     std::string status_text_ = "Initializing";
+    std::string active_uplink_name_;
+    std::map<std::string, std::string> active_adapter_tags_;
     std::mutex cb_mu_;
     LogCallback log_cb_;
 

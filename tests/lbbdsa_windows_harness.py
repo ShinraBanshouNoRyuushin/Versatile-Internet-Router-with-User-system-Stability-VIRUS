@@ -639,15 +639,24 @@ def main():
         tb_hwnd = user32.FindWindowExW(hwnd_main, 0, "VIRUS_ToolbarClass", None)
         hover_pass = False
         if tb_hwnd:
+            class POINT(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
             WM_MOUSEMOVE = 0x0200
-            # Hover over 'Proxies' button (x=32, y=18)
+            # Move REAL cursor over 'Proxies' button (client x=32, y=18) so TrackMouseEvent(TME_LEAVE) stays active!
+            pt1 = POINT(32, 18)
+            user32.ClientToScreen(tb_hwnd, ctypes.byref(pt1))
+            user32.SetCursorPos(pt1.x, pt1.y)
             user32.SendMessageW(tb_hwnd, WM_MOUSEMOVE, 0, (18 << 16) | 32)
             time.sleep(0.35)
             snap(hwnd_main, "01b_main_toolbar_hover", repeat=5)
-            # Hover over 'Mode: ACTIVE' button (x=370, y=18)
-            user32.SendMessageW(tb_hwnd, WM_MOUSEMOVE, 0, (18 << 16) | 370)
-            time.sleep(0.3)
+            # Move REAL cursor over 'Mode: ACTIVE' button (client x=495, y=18)
+            pt2 = POINT(495, 18)
+            user32.ClientToScreen(tb_hwnd, ctypes.byref(pt2))
+            user32.SetCursorPos(pt2.x, pt2.y)
+            user32.SendMessageW(tb_hwnd, WM_MOUSEMOVE, 0, (18 << 16) | 495)
+            time.sleep(0.35)
             snap(hwnd_main, "01c_main_toolbar_hover_mode", repeat=4)
+            user32.SetCursorPos(0, 0)
             WM_MOUSELEAVE = 0x02A3
             user32.SendMessageW(tb_hwnd, WM_MOUSELEAVE, 0, 0)
             hover_pass = True

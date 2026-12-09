@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -132,11 +133,12 @@ inline ActionType string_to_action_type(std::string s) {
 struct ProxificationRule {
     bool enabled = true;
     std::string name = "Rule";
-    std::string applications; // Empty = Any
-    std::string targets;      // Empty = Any
-    std::string ports;        // Empty = Any
+    std::string applications;   // Empty = Any
+    std::string targets;        // Empty = Any
+    std::string ports;          // Empty = Any
     ActionType action_type = ActionType::DIRECT;
-    int action_id = 0;        // Proxy ID or Chain ID
+    int action_id = 0;          // Proxy ID or Chain ID
+    std::string bind_interface; // Optional Windows Adapter Friendly Name for Direct-via-Adapter routing (with Kill Switch fallthrough if Down)
 };
 
 struct ResolveOptions {
@@ -195,8 +197,11 @@ struct ProxifierProfile {
         return mx + 1;
     }
     std::string format_action(const ProxificationRule& r) const {
-        if (r.action_type == ActionType::DIRECT) return "Direct";
-        if (r.action_type == ActionType::BLOCK)  return "Block";
+        if (r.action_type == ActionType::DIRECT) {
+            if (!r.bind_interface.empty()) return "Direct via " + r.bind_interface;
+            return "Direct";
+        }
+        if (r.action_type == ActionType::BLOCK) return "Block";
         if (r.action_type == ActionType::PROXY) {
             if (const auto* p = find_proxy(r.action_id)) return "Proxy " + p->display_name();
             return "Proxy #" + std::to_string(r.action_id);
@@ -285,13 +290,18 @@ inline std::string trim_copy(const std::string& s) {
 }
 
 inline std::string extract_attr(const std::string& tag_header, const std::string& attr) {
-    std::string needle = attr + "=\"";
-    size_t pos = tag_header.find(needle);
-    if (pos == std::string::npos) return {};
-    pos += needle.size();
-    size_t end = tag_header.find('"', pos);
-    if (end == std::string::npos) return {};
-    return xml_unescape(tag_header.substr(pos, end - pos));
+    for (char q : {'"', '\''}) {
+        std::string needle = attr + "=" + q;
+        size_t pos = tag_header.find(needle);
+        if (pos != std::string::npos) {
+            pos += needle.size();
+            size_t end = tag_header.find(q, pos);
+            if (end != std::string::npos) {
+                return xml_unescape(tag_header.substr(pos, end - pos));
+            }
+        }
+    }
+    return {};
 }
 
 inline bool attr_bool(const std::string& tag_header, const std::string& attr, bool fallback) {
@@ -444,6 +454,8 @@ inline std::string serialize_ppx_xml(const ProxifierProfile& prof) {
         }
         if (r.action_type == ActionType::PROXY || r.action_type == ActionType::CHAIN) {
             os << "      <Action type=\"" << action_type_to_string(r.action_type) << "\">" << r.action_id << "</Action>\n";
+        } else if (r.action_type == ActionType::DIRECT && !r.bind_interface.empty()) {
+            os << "      <Action type=\"Direct\" interface=\"" << detail::xml_escape(r.bind_interface) << "\"/>\n";
         } else {
             os << "      <Action type=\"" << action_type_to_string(r.action_type) << "\"/>\n";
         }
@@ -454,7 +466,13 @@ inline std::string serialize_ppx_xml(const ProxifierProfile& prof) {
     return os.str();
 }
 
-inline bool parse_ppx_xml(const std::string& xml, ProxifierProfile& out) {
+inline bool parse_ppx_xml(const std::string& raw_xml, ProxifierProfile& out) {
+    std::string xml = raw_xml;
+    // Strip UTF-8 BOM if present
+    if (xml.size() >= 3 && static_cast<unsigned char>(xml[0]) == 0xEF &&
+        static_cast<unsigned char>(xml[1]) == 0xBB && static_cast<unsigned char>(xml[2]) == 0xBF) {
+        xml.erase(0, 3);
+    }
     if (xml.find("<ProxifierProfile") == std::string::npos) return false;
     ProxifierProfile prof;
 
@@ -564,6 +582,9 @@ inline bool parse_ppx_xml(const std::string& xml, ProxifierProfile& out) {
         r.ports = detail::xml_unescape(detail::trim_copy(detail::extract_tag_inner(inner, "Ports")));
         std::string ahdr = detail::extract_tag_header(inner, "Action");
         r.action_type = string_to_action_type(detail::extract_attr(ahdr, "type"));
+        r.bind_interface = detail::extract_attr(ahdr, "interface");
+        if (r.bind_interface.empty()) r.bind_interface = detail::extract_attr(ahdr, "adapter");
+        if (r.bind_interface.empty()) r.bind_interface = detail::xml_unescape(detail::trim_copy(detail::extract_tag_inner(inner, "Interface")));
         std::string aid = detail::trim_copy(detail::extract_tag_inner(inner, "Action"));
         if (!aid.empty()) { try { r.action_id = std::stoi(aid); } catch (...) {} }
         prof.rules.push_back(std::move(r));
@@ -583,21 +604,22 @@ inline bool parse_ppx_xml(const std::string& xml, ProxifierProfile& out) {
 }
 
 inline bool save_ppx_file(const std::string& path, const ProxifierProfile& prof) {
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    if (!f) return false;
+    if (path.empty()) return false;
     std::string xml = serialize_ppx_xml(prof);
+    std::ofstream f(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
+    if (!f) return false;
     f.write(xml.data(), static_cast<std::streamsize>(xml.size()));
     return f.good();
 }
 
 inline bool load_ppx_file(const std::string& path, ProxifierProfile& out) {
-    std::ifstream f(path, std::ios::binary);
+    if (path.empty()) return false;
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
     if (!f) return false;
     std::ostringstream ss;
     ss << f.rdbuf();
     if (!parse_ppx_xml(ss.str(), out)) return false;
     out.file_path = path;
-    // Derive profile name from filename
     size_t slash = path.find_last_of("\\/");
     std::string base = (slash == std::string::npos) ? path : path.substr(slash + 1);
     size_t dot = base.find_last_of('.');

@@ -385,8 +385,8 @@ inline bool show_proxy_servers_dialog(HWND parent, ProxifierProfile& prof, uint3
 }
 
 // ---------- Add / Edit Rule Sub-Dialog ----------
-inline bool show_rule_edit_dialog(HWND parent, ProxificationRule& rule, const ProxifierProfile& prof, bool is_new) {
-    struct ActionOpt { ActionType type; int id; std::wstring label; };
+inline bool show_rule_edit_dialog(HWND parent, ProxificationRule& rule, const ProxifierProfile& prof, bool is_new, const std::vector<AdapterInfo>& adapters = {}) {
+    struct ActionOpt { ActionType type; int id; std::string bind_if; std::wstring label; };
     struct State {
         ProxificationRule* rule;
         std::vector<ActionOpt> opts;
@@ -396,13 +396,22 @@ inline bool show_rule_edit_dialog(HWND parent, ProxificationRule& rule, const Pr
         HWND ed_name, ed_apps, ed_targets, ed_ports, cb_action;
     } st{&rule};
 
-    st.opts.push_back({ActionType::DIRECT, 0, L"Direct"});
-    st.opts.push_back({ActionType::BLOCK, 0, L"Block"});
+    st.opts.push_back({ActionType::DIRECT, 0, "", L"Direct"});
+    st.opts.push_back({ActionType::BLOCK, 0, "", L"Block"});
+    bool seen_rule_if = rule.bind_interface.empty();
+    for (const auto& a : adapters) {
+        if (a.is_virus_tun || a.friendly_name.empty()) continue;
+        if (AdapterMonitor::to_lower_copy(a.friendly_name) == AdapterMonitor::to_lower_copy(rule.bind_interface)) seen_rule_if = true;
+        st.opts.push_back({ActionType::DIRECT, 0, a.friendly_name, utf8_to_wide("Direct via Adapter: " + a.friendly_name + (a.is_up ? " [Up]" : " [Down]"))});
+    }
+    if (!seen_rule_if && !rule.bind_interface.empty()) {
+        st.opts.push_back({ActionType::DIRECT, 0, rule.bind_interface, utf8_to_wide("Direct via Adapter: " + rule.bind_interface + " [Offline]")});
+    }
     for (const auto& p : prof.proxies) {
-        st.opts.push_back({ActionType::PROXY, p.id, utf8_to_wide("Proxy " + p.display_name())});
+        st.opts.push_back({ActionType::PROXY, p.id, "", utf8_to_wide("Proxy " + p.display_name())});
     }
     for (const auto& c : prof.chains) {
-        st.opts.push_back({ActionType::CHAIN, c.id, utf8_to_wide("Chain " + c.name)});
+        st.opts.push_back({ActionType::CHAIN, c.id, "", utf8_to_wide("Chain " + c.name)});
     }
 
     static const wchar_t* CLS = L"VIRUS_RuleEditDlg";
@@ -428,6 +437,7 @@ inline bool show_rule_edit_dialog(HWND parent, ProxificationRule& rule, const Pr
                     if (sel >= 0 && sel < static_cast<int>(s->opts.size())) {
                         s->rule->action_type = s->opts[static_cast<size_t>(sel)].type;
                         s->rule->action_id = s->opts[static_cast<size_t>(sel)].id;
+                        s->rule->bind_interface = s->opts[static_cast<size_t>(sel)].bind_if;
                     }
                     s->ok = true;
                     s->done = true;
@@ -480,8 +490,10 @@ inline bool show_rule_edit_dialog(HWND parent, ProxificationRule& rule, const Pr
     int cur = 0;
     for (size_t i = 0; i < st.opts.size(); ++i) {
         SendMessageW(st.cb_action, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(st.opts[i].label.c_str()));
-        if (st.opts[i].type == rule.action_type && (rule.action_type == ActionType::DIRECT || rule.action_type == ActionType::BLOCK || st.opts[i].id == rule.action_id)) {
-            cur = static_cast<int>(i);
+        if (st.opts[i].type == rule.action_type) {
+            if (rule.action_type == ActionType::DIRECT && AdapterMonitor::to_lower_copy(st.opts[i].bind_if) == AdapterMonitor::to_lower_copy(rule.bind_interface)) cur = static_cast<int>(i);
+            else if (rule.action_type == ActionType::BLOCK) cur = static_cast<int>(i);
+            else if ((rule.action_type == ActionType::PROXY || rule.action_type == ActionType::CHAIN) && st.opts[i].id == rule.action_id) cur = static_cast<int>(i);
         }
     }
     SendMessageW(st.cb_action, CB_SETCURSEL, cur, 0);
@@ -495,9 +507,10 @@ inline bool show_rule_edit_dialog(HWND parent, ProxificationRule& rule, const Pr
 }
 
 // ---------- Proxification Rules Dialog (Proxifier v4 Style) ----------
-inline bool show_rules_dialog(HWND parent, ProxifierProfile& prof) {
+inline bool show_rules_dialog(HWND parent, ProxifierProfile& prof, const std::vector<AdapterInfo>& adapters = {}) {
     struct State {
         ProxifierProfile working;
+        std::vector<AdapterInfo> adapters;
         bool ok = false;
         bool done = false;
         bool populating = false;
@@ -530,7 +543,7 @@ inline bool show_rules_dialog(HWND parent, ProxifierProfile& prof) {
             }
             populating = false;
         }
-    } st{prof};
+    } st{prof, adapters};
 
     static const wchar_t* CLS = L"VIRUS_RulesDlg";
     static bool reg = false;
@@ -559,7 +572,7 @@ inline bool show_rules_dialog(HWND parent, ProxifierProfile& prof) {
                 if (id == 6001) { // Add
                     ProxificationRule r;
                     r.name = "New Rule";
-                    if (show_rule_edit_dialog(h, r, s->working, true)) {
+                    if (show_rule_edit_dialog(h, r, s->working, true, s->adapters)) {
                         // Insert right above Default rule if present
                         size_t pos = s->working.rules.empty() ? 0 : s->working.rules.size() - 1;
                         s->working.rules.insert(s->working.rules.begin() + static_cast<ptrdiff_t>(pos), r);
@@ -568,7 +581,7 @@ inline bool show_rules_dialog(HWND parent, ProxifierProfile& prof) {
                     return 0;
                 }
                 if (id == 6002 && sel >= 0 && sel < static_cast<int>(s->working.rules.size())) { // Edit
-                    if (show_rule_edit_dialog(h, s->working.rules[static_cast<size_t>(sel)], s->working, false)) {
+                    if (show_rule_edit_dialog(h, s->working.rules[static_cast<size_t>(sel)], s->working, false, s->adapters)) {
                         s->populate(sel);
                     }
                     return 0;

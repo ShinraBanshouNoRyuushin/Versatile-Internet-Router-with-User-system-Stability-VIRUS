@@ -2,6 +2,7 @@
 #include "version.hpp"
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -39,6 +40,7 @@ struct AdapterInfo {
 class AdapterMonitor {
 public:
     using LogCallback = std::function<void(int level, const std::string& msg)>;
+    using ChangeCallback = std::function<void()>;
 
     AdapterMonitor() = default;
     ~AdapterMonitor() { stop(); }
@@ -46,6 +48,11 @@ public:
     void set_log_callback(LogCallback cb) {
         std::lock_guard lk(cb_mu_);
         log_cb_ = std::move(cb);
+    }
+
+    void set_change_callback(ChangeCallback cb) {
+        std::lock_guard lk(cb_mu_);
+        change_cb_ = std::move(cb);
     }
 
     void start() {
@@ -89,11 +96,41 @@ public:
         return false;
     }
 
+    static std::string to_lower_copy(std::string s) {
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return s;
+    }
+
+    // Checks whether a named adapter is currently UP and returns its exact Windows friendly name & ifIndex
+    bool find_up_adapter(const std::string& query_name, std::string& exact_name_out, uint32_t& if_index_out) const {
+        if (query_name.empty()) return false;
+        std::string ql = to_lower_copy(query_name);
+        std::lock_guard lk(mu_);
+        // Exact match first
+        for (const auto& a : adapters_) {
+            if (a.is_up && !a.is_virus_tun && to_lower_copy(a.friendly_name) == ql) {
+                exact_name_out = a.friendly_name;
+                if_index_out = a.if_index;
+                return true;
+            }
+        }
+        // Substring fallback
+        for (const auto& a : adapters_) {
+            if (a.is_up && !a.is_virus_tun && to_lower_copy(a.friendly_name).find(ql) != std::string::npos) {
+                exact_name_out = a.friendly_name;
+                if_index_out = a.if_index;
+                return true;
+            }
+        }
+        return false;
+    }
+
     void refresh_now() {
         std::vector<AdapterInfo> found;
         uint32_t best_if = 0;
         std::string best_desc = "Auto (System Default)";
         uint32_t best_score = 0xFFFFFFFFu;
+        std::string up_signature;
 
 #ifdef _WIN32
         ULONG flags = GAA_FLAG_INCLUDE_PREFIX | GAA_FLAG_INCLUDE_GATEWAYS;
@@ -115,10 +152,6 @@ public:
                 WideCharToMultiByte(CP_UTF8, 0, ws, -1, out.data(), need, nullptr, nullptr);
                 return out;
             };
-            auto to_lower = [](std::string s) {
-                std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                return s;
-            };
 
             for (auto* aa = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data()); aa != nullptr; aa = aa->Next) {
                 if (aa->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
@@ -129,22 +162,32 @@ public:
                 info.if_index = aa->IfIndex;
                 info.metric = aa->Ipv4Metric;
                 info.is_up = (aa->OperStatus == IfOperStatusUp);
-                info.link_speed_mbps = aa->TransmitLinkSpeed / 1000000ULL;
 
-                std::string fn_l = to_lower(info.friendly_name);
-                std::string desc_l = to_lower(info.description);
-                info.is_virus_tun = (fn_l.find("virus-tun") != std::string::npos || (fn_l.find("virus") != std::string::npos && desc_l.find("wintun") != std::string::npos));
+                // Guard against Windows returning UINT64_MAX (~0ULL) for disconnected/unknown NICs
+                if (info.is_up && aa->TransmitLinkSpeed != ~0ULL && aa->TransmitLinkSpeed > 0 && aa->TransmitLinkSpeed < 100000000000000ULL) {
+                    info.link_speed_mbps = aa->TransmitLinkSpeed / 1000000ULL;
+                } else {
+                    info.link_speed_mbps = 0;
+                }
+
+                std::string fn_l = to_lower_copy(info.friendly_name);
+                std::string desc_l = to_lower_copy(info.description);
+                info.is_virus_tun = (fn_l.find("virus-tun") != std::string::npos ||
+                                     (fn_l.find("virus") != std::string::npos && (desc_l.find("wintun") != std::string::npos || desc_l.find("sing-tun") != std::string::npos)));
                 info.is_virtual = info.is_virus_tun ||
                                   desc_l.find("wintun") != std::string::npos ||
+                                  desc_l.find("tunnel") != std::string::npos ||
+                                  desc_l.find("wireguard") != std::string::npos ||
                                   desc_l.find("virtual") != std::string::npos ||
                                   desc_l.find("tap-") != std::string::npos ||
                                   desc_l.find("loopback") != std::string::npos ||
                                   desc_l.find("hyper-v") != std::string::npos ||
                                   desc_l.find("vmware") != std::string::npos ||
                                   desc_l.find("vethernet") != std::string::npos ||
-                                  aa->IfType == IF_TYPE_TUNNEL;
+                                  aa->IfType == IF_TYPE_TUNNEL ||
+                                  aa->IfType == 53; // IF_TYPE_PROP_VIRTUAL
 
-                // First non-link-local IPv4
+                // First IPv4
                 for (auto* ua = aa->FirstUnicastAddress; ua != nullptr; ua = ua->Next) {
                     if (ua->Address.lpSockaddr && ua->Address.lpSockaddr->sa_family == AF_INET) {
                         char ipbuf[INET_ADDRSTRLEN] = {};
@@ -190,6 +233,9 @@ public:
                         best_desc = info.friendly_name + " (" + info.ipv4 + ", if=" + std::to_string(info.if_index) + ")";
                     }
                 }
+                if (info.is_up && !info.is_virus_tun) {
+                    up_signature += info.friendly_name + "|" + info.ipv4 + ";";
+                }
                 found.push_back(std::move(info));
             }
         }
@@ -200,8 +246,13 @@ public:
         }
 
         uint32_t prev_if = active_uplink_if_.exchange(best_if, std::memory_order_acq_rel);
+        bool adapters_changed = false;
         {
             std::lock_guard lk(mu_);
+            if (!last_up_signature_.empty() && last_up_signature_ != up_signature) {
+                adapters_changed = true;
+            }
+            last_up_signature_ = up_signature;
             adapters_ = std::move(found);
             active_uplink_desc_ = best_desc;
         }
@@ -209,6 +260,14 @@ public:
         if (prev_if != 0 && best_if != 0 && prev_if != best_if) {
             emit_log(1, "[Adapter Monitor] Live uplink failover detected (zero restart): ifIndex " +
                         std::to_string(prev_if) + " -> " + best_desc);
+        }
+        if (adapters_changed) {
+            ChangeCallback cb;
+            {
+                std::lock_guard lk(cb_mu_);
+                cb = change_cb_;
+            }
+            if (cb) cb();
         }
     }
 
@@ -225,7 +284,9 @@ private:
     mutable std::mutex mu_;
     std::mutex cb_mu_;
     LogCallback log_cb_;
+    ChangeCallback change_cb_;
     std::vector<AdapterInfo> adapters_;
+    std::string last_up_signature_;
     std::atomic<uint32_t> active_uplink_if_{0};
     std::string active_uplink_desc_ = "Detecting...";
     std::atomic<bool> running_{false};

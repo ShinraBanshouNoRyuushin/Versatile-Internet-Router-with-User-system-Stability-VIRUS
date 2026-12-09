@@ -1,3 +1,4 @@
+#include "app_settings.hpp"
 #include "gui_main.hpp"
 #include "router_engine.hpp"
 #include "version.hpp"
@@ -46,6 +47,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     Gdiplus::GdiplusStartup(&gdi_tok, &gdi_in, nullptr);
 
     std::string exe_dir = get_exe_dir_utf8();
+    virus::AppSettings settings;
+    virus::load_app_settings(exe_dir, settings);
+
     virus::ProxifierProfile prof = virus::make_default_profile();
     std::string default_ppx = exe_dir + "\\Default.ppx";
 
@@ -71,21 +75,31 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         LocalFree(argv);
     }
 
+    bool loaded_ok = false;
     if (!cli_ppx.empty()) {
-        virus::load_ppx_file(cli_ppx, prof);
-    } else if (std::filesystem::exists(default_ppx)) {
-        virus::load_ppx_file(default_ppx, prof);
-    } else {
-        virus::save_ppx_file(default_ppx, prof);
-        prof.file_path = default_ppx;
+        loaded_ok = virus::load_ppx_file(cli_ppx, prof);
+    } else if (!settings.last_profile_path.empty() && std::filesystem::exists(std::filesystem::u8path(settings.last_profile_path))) {
+        loaded_ok = virus::load_ppx_file(settings.last_profile_path, prof);
+    }
+    if (!loaded_ok) {
+        if (std::filesystem::exists(std::filesystem::u8path(default_ppx))) {
+            virus::load_ppx_file(default_ppx, prof);
+        } else {
+            prof.file_path = default_ppx;
+            virus::save_ppx_file(default_ppx, prof);
+        }
     }
     if (cli_no_tun) prof.options.tun_enabled = false;
     if (cli_proxy_port != 0) prof.options.local_proxy_port = cli_proxy_port;
 
-    virus::RouterEngine engine;
-    engine.start(prof, exe_dir, control_port);
+    settings.last_profile_path = prof.file_path;
+    virus::save_app_settings(exe_dir, settings);
 
-    virus::ui::MainWindow win(engine);
+    virus::RouterEngine engine;
+    engine.set_output_level(static_cast<virus::LogSeverity>(settings.output_level));
+    engine.start(prof, exe_dir, control_port, settings.log_to_file, settings.direct_bypass);
+
+    virus::ui::MainWindow win(engine, settings);
     int exit_code = 0;
     if (win.create(hInst, nCmdShow)) {
         MSG msg{};

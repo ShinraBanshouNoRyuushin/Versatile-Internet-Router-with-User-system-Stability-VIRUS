@@ -7,15 +7,19 @@
 #include "stability_guard.hpp"
 #include "version.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <ctime>
 #include <deque>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -196,22 +200,33 @@ public:
 
     ~RouterEngine() { stop(); }
 
-    bool start(const ProxifierProfile& initial_profile, const std::string& exe_dir, uint16_t control_port = DEFAULT_CONTROL_API_PORT) {
+    bool start(const ProxifierProfile& initial_profile, const std::string& exe_dir,
+               uint16_t control_port = DEFAULT_CONTROL_API_PORT,
+               bool initial_log_to_file = true,
+               bool initial_direct_bypass = false) {
         if (running_.exchange(true)) return true;
         exe_dir_ = exe_dir;
         control_port_ = control_port;
         start_tp_ = std::chrono::steady_clock::now();
         rule_engine_.update_profile(initial_profile);
+        rule_engine_.set_direct_bypass(initial_direct_bypass);
+
+        set_log_to_file(initial_log_to_file);
 
         adapter_monitor_.set_log_callback([this](int lvl, const std::string& m) {
             add_log(static_cast<LogSeverity>(lvl), 5, m);
         });
+        adapter_monitor_.set_change_callback([this]() {
+            if (!running_.load(std::memory_order_acquire)) return;
+            auto prof = rule_engine_.snapshot();
+            singbox_.reload(prof, rule_engine_.is_direct_bypass(), adapter_monitor_.snapshot());
+        });
         singbox_.set_log_callback([this](int lvl, const std::string& m) {
-            add_log(static_cast<LogSeverity>(lvl), 5, m);
+            add_log(static_cast<LogSeverity>(lvl), lvl == 0 ? 3 : 5, m);
         });
 
         adapter_monitor_.start();
-        add_log(LogSeverity::NORMAL, 5, "VIRUS v" + std::string(VIRUS_VERSION) + " started — Zero-Kernel-Driver User-Space Router Active");
+        add_log(LogSeverity::NORMAL, 5, "VIRUS v" + std::string(VIRUS_VERSION) + " started — Zero-Kernel-Driver User-Space Router Active (Profile: " + initial_profile.profile_name + ")");
 
 #ifdef _WIN32
         uint16_t port = initial_profile.options.local_proxy_port;
@@ -223,7 +238,7 @@ public:
         add_log(LogSeverity::NORMAL, 5, "Local Mixed SOCKS5/HTTP Router listening on 127.0.0.1:" + std::to_string(port));
 
         start_control_listener(control_port_);
-        singbox_.start(initial_profile, exe_dir_);
+        singbox_.start(initial_profile, exe_dir_, initial_direct_bypass, adapter_monitor_.snapshot());
 
         sampler_thread_ = std::thread([this]() { bandwidth_sampler_loop(); });
 #endif
@@ -253,15 +268,20 @@ public:
         if (log_file_.is_open()) log_file_.close();
     }
 
-    // Zero-restart profile update (<1ms atomic swap)
-    void apply_profile(const ProxifierProfile& prof, bool save_default = true) {
+    // Live profile update — NEVER overwrites user's loaded .ppx unless save_to_disk == true
+    void apply_profile(const ProxifierProfile& prof, bool save_to_disk = false, bool reload_tun = true) {
         rule_engine_.update_profile(prof);
         add_log(LogSeverity::NORMAL, 5, "Profile '" + prof.profile_name + "' applied live (gen=" +
                 std::to_string(rule_engine_.generation()) + ", zero restart, rules=" +
                 std::to_string(prof.rules.size()) + ", proxies=" + std::to_string(prof.proxies.size()) + ")");
-        if (save_default && !exe_dir_.empty()) {
+        if (save_to_disk && !exe_dir_.empty()) {
             std::string p = prof.file_path.empty() ? (exe_dir_ + "\\Default.ppx") : prof.file_path;
-            save_ppx_file(p, prof);
+            if (!save_ppx_file(p, prof)) {
+                add_log(LogSeverity::ERR, 3, "Failed to save profile to " + p);
+            }
+        }
+        if (reload_tun && running_.load(std::memory_order_acquire) && singbox_.is_running()) {
+            singbox_.reload(prof, rule_engine_.is_direct_bypass(), adapter_monitor_.snapshot());
         }
     }
 
@@ -269,12 +289,16 @@ public:
     RuleEngine& rules() { return rule_engine_; }
     AdapterMonitor& adapters() { return adapter_monitor_; }
     SingBoxBridge& singbox() { return singbox_; }
+    const std::string& exe_dir() const { return exe_dir_; }
 
-    void set_direct_bypass(bool bypass) {
+    void set_direct_bypass(bool bypass, bool sync_tun = true) {
         rule_engine_.set_direct_bypass(bypass);
         add_log(LogSeverity::NORMAL, 5, bypass
             ? "Routing Mode shifted LIVE -> DIRECT BYPASS (normal connection, zero restart)"
             : "Routing Mode shifted LIVE -> ACTIVE ROUTING (Proxifier rules engaged, zero restart)");
+        if (sync_tun && running_.load(std::memory_order_acquire) && singbox_.is_running()) {
+            singbox_.reload(rule_engine_.snapshot(), bypass, adapter_monitor_.snapshot());
+        }
     }
 
     bool is_direct_bypass() const { return rule_engine_.is_direct_bypass(); }
@@ -284,11 +308,22 @@ public:
 
     void set_log_to_file(bool enable, const std::string& path = "") {
         std::lock_guard lk(log_file_mu_);
+        bool was_enabled = log_to_file_;
         log_to_file_ = enable;
         if (!path.empty()) log_file_path_ = path;
         else if (log_file_path_.empty() && !exe_dir_.empty()) log_file_path_ = exe_dir_ + "\\virus_live.log";
         if (log_to_file_) {
-            if (!log_file_.is_open()) log_file_.open(log_file_path_, std::ios::app);
+            if (!log_file_.is_open() && !log_file_path_.empty()) {
+                log_file_.open(std::filesystem::u8path(log_file_path_), std::ios::app);
+                // Backfill in-memory logs when toggled on mid-session so the log file is never missing earlier events
+                if (!was_enabled && log_file_.is_open()) {
+                    std::lock_guard llk(log_mu_);
+                    for (const auto& e : logs_) {
+                        log_file_ << e.text << "\n";
+                    }
+                    log_file_.flush();
+                }
+            }
         } else if (log_file_.is_open()) {
             log_file_.close();
         }
@@ -402,15 +437,29 @@ public:
 private:
     struct LiveConn {
         ConnectionRecord rec;
+        std::string clash_id;
 #ifdef _WIN32
         SOCKET client_sock = INVALID_SOCKET;
         SOCKET remote_sock = INVALID_SOCKET;
 #endif
     };
 
+    void enforce_closed_cap_locked() {
+        size_t closed_cnt = 0;
+        for (auto it = connections_.begin(); it != connections_.end(); ) {
+            bool is_done = ((*it)->rec.status != ConnStatus::ACTIVE && (*it)->rec.status != ConnStatus::CONNECTING);
+            if (is_done && ++closed_cnt > MAX_CLOSED_CONNECTIONS) {
+                it = connections_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
     std::shared_ptr<LiveConn> register_connection(const std::string& app, uint32_t pid, bool is64,
                                                   const std::string& host, uint16_t port,
-                                                  const std::string& rule, const std::string& action) {
+                                                  const std::string& rule, const std::string& action,
+                                                  const std::string& proto = "TCP") {
         auto lc = std::make_shared<LiveConn>();
         lc->rec.id = ++conn_id_seq_;
         lc->rec.app_name = app;
@@ -418,6 +467,7 @@ private:
         lc->rec.is_64bit = is64;
         lc->rec.target_host = host;
         lc->rec.target_port = port;
+        lc->rec.protocol = proto;
         lc->rec.rule_name = rule;
         lc->rec.action_desc = action;
         lc->rec.status = ConnStatus::CONNECTING;
@@ -428,16 +478,7 @@ private:
 
         std::lock_guard lk(conn_mu_);
         connections_.push_front(lc);
-        // Enforce bounded ring-buffer cap on closed connections (zero unbounded RAM growth)
-        size_t closed_cnt = 0;
-        for (auto it = connections_.begin(); it != connections_.end(); ) {
-            bool is_done = ((*it)->rec.status != ConnStatus::ACTIVE && (*it)->rec.status != ConnStatus::CONNECTING);
-            if (is_done && ++closed_cnt > MAX_CLOSED_CONNECTIONS) {
-                it = connections_.erase(it);
-            } else {
-                ++it;
-            }
-        }
+        enforce_closed_cap_locked();
         return lc;
     }
 
@@ -504,7 +545,6 @@ private:
         bool is64 = true;
         resolve_local_client_process(cli_port, app_name, pid, is64);
 
-        // Peek first byte to auto-detect SOCKS5 (0x05) vs HTTP/HTTPS CONNECT
         uint8_t first = 0;
         if (recv(client.get(), reinterpret_cast<char*>(&first), 1, MSG_PEEK) <= 0) return;
 
@@ -552,7 +592,6 @@ private:
             if (!net::recv_exact(client.get(), pbuf, 2)) return;
             target_port = static_cast<uint16_t>((static_cast<uint16_t>(pbuf[0]) << 8) | pbuf[1]);
         } else {
-            // HTTP CONNECT or plain HTTP proxy request
             std::string req_hdr;
             char ch = 0;
             while (req_hdr.size() < 16384) {
@@ -574,7 +613,6 @@ private:
                 target_host = uri.substr(0, col);
                 try { target_port = static_cast<uint16_t>(std::stoi(uri.substr(col + 1))); } catch (...) { return; }
             } else {
-                // Plain HTTP proxy: e.g. GET http://host:port/path HTTP/1.1
                 std::string rest = uri;
                 if (rest.rfind("http://", 0) == 0) rest = rest.substr(7);
                 size_t slash = rest.find('/');
@@ -592,9 +630,12 @@ private:
             }
         }
 
-        // Evaluate live rules atomically (ZERO restart required!)
         ProxifierProfile prof = rule_engine_.snapshot();
-        RuleEvaluationResult eval = rule_engine_.evaluate(app_name, target_host, target_host, target_port);
+        auto is_up_fn = [this](const std::string& name) {
+            std::string ex; uint32_t idx = 0;
+            return adapter_monitor_.find_up_adapter(name, ex, idx);
+        };
+        RuleEvaluationResult eval = rule_engine_.evaluate(app_name, target_host, target_host, target_port, is_up_fn);
 
         auto lc = register_connection(app_name, pid, is64, target_host, target_port, eval.rule_name, eval.action_label);
         std::string app_tag = app_name + (is64 ? " *64" : "") + (pid ? " (" + std::to_string(pid) + ")" : "");
@@ -614,6 +655,10 @@ private:
         }
 
         uint32_t bind_if = adapter_monitor_.active_uplink_if_index();
+        if (!eval.bind_interface.empty()) {
+            std::string ex; uint32_t custom_if = 0;
+            if (adapter_monitor_.find_up_adapter(eval.bind_interface, ex, custom_if)) bind_if = custom_if;
+        }
         std::string err;
         std::string used_desc = eval.action_label;
         UniqueSocket remote;
@@ -652,7 +697,6 @@ private:
             return;
         }
 
-        // Send success handshake reply
         if (is_socks5) {
             uint8_t ok_rep[10] = {0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0};
             if (!net::send_all(client.get(), ok_rep, 10)) { finish_connection(lc, ConnStatus::FAILED, "Client disconnected"); return; }
@@ -679,7 +723,6 @@ private:
         int col_k = (eval.action_type == ActionType::DIRECT) ? 1 : 2;
         add_log(LogSeverity::NORMAL, col_k, app_tag + " - " + target_str + " open through " + used_desc + " (Rule: " + eval.rule_name + ")");
 
-        // Bidirectional zero-copy-style relay using select()
         char buf[16384];
         while (running_.load(std::memory_order_acquire)) {
             fd_set rfds;
@@ -715,10 +758,76 @@ private:
                 std::to_string(lc->rec.bytes_recv) + " bytes received");
     }
 
+    // Syncs real system-wide TUN connections & traffic from Sing-box Clash API into VIRUS live GUI
+    void poll_singbox_telemetry() {
+        std::vector<ClashConnSnapshot> snap;
+        uint64_t up_tot = 0, dn_tot = 0;
+        if (!singbox_.poll_clash_connections(snap, up_tot, dn_tot)) return;
+
+        // Track TUN byte deltas for live Traffic Graph & Statistics
+        if (up_tot >= last_clash_up_) {
+            uint64_t du = up_tot - last_clash_up_;
+            if (du > 0) {
+                total_sent_.fetch_add(du, std::memory_order_relaxed);
+                interval_sent_.fetch_add(du, std::memory_order_relaxed);
+            }
+        }
+        if (dn_tot >= last_clash_dn_) {
+            uint64_t dd = dn_tot - last_clash_dn_;
+            if (dd > 0) {
+                total_recv_.fetch_add(dd, std::memory_order_relaxed);
+                interval_recv_.fetch_add(dd, std::memory_order_relaxed);
+            }
+        }
+        last_clash_up_ = up_tot;
+        last_clash_dn_ = dn_tot;
+
+        std::set<std::string> seen_ids;
+        for (const auto& c : snap) {
+            seen_ids.insert(c.id);
+            auto it = clash_conns_.find(c.id);
+            if (it == clash_conns_.end()) {
+                std::string act = (c.outbound == "direct") ? "Direct (TUN)" : c.outbound + " (TUN)";
+                auto lc = register_connection(c.app_name, 0, true, c.target_host, c.target_port, c.rule_name, act, c.network);
+                lc->clash_id = c.id;
+                {
+                    std::lock_guard lk(conn_mu_);
+                    lc->rec.status = ConnStatus::ACTIVE;
+                    lc->rec.bytes_sent = c.upload;
+                    lc->rec.bytes_recv = c.download;
+                }
+                clash_conns_[c.id] = lc;
+                int ck = (c.outbound == "direct") ? 1 : 2;
+                add_log(LogSeverity::NORMAL, ck, c.app_name + " - " + c.target_host + ":" + std::to_string(c.target_port) +
+                        " [" + c.network + "] open through " + act);
+            } else {
+                std::lock_guard lk(conn_mu_);
+                it->second->rec.bytes_sent = c.upload;
+                it->second->rec.bytes_recv = c.download;
+            }
+        }
+
+        // Mark vanished TUN connections as closed
+        for (auto it = clash_conns_.begin(); it != clash_conns_.end(); ) {
+            if (seen_ids.find(it->first) == seen_ids.end()) {
+                auto lc = it->second;
+                finish_connection(lc, ConnStatus::CLOSED);
+                add_log(LogSeverity::VERBOSE, 4, lc->rec.app_name + " - " + lc->rec.target_host + ":" +
+                        std::to_string(lc->rec.target_port) + " close, " +
+                        std::to_string(lc->rec.bytes_sent) + " bytes sent, " +
+                        std::to_string(lc->rec.bytes_recv) + " bytes received");
+                it = clash_conns_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
     void bandwidth_sampler_loop() {
         while (running_.load(std::memory_order_acquire)) {
             for (int i = 0; i < 10 && running_.load(std::memory_order_acquire); ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                if (i == 4 || i == 9) poll_singbox_telemetry();
             }
             if (!running_.load(std::memory_order_acquire)) break;
             uint64_t s = interval_sent_.exchange(0, std::memory_order_relaxed);
@@ -766,7 +875,6 @@ private:
         int n = recv(cs.get(), buf, sizeof(buf) - 1, 0);
         if (n <= 0) return;
         req.assign(buf, static_cast<size_t>(n));
-        // Read remaining body if Content-Length present
         size_t hdr_end = req.find("\r\n\r\n");
         std::string body;
         if (hdr_end != std::string::npos) {
@@ -789,8 +897,10 @@ private:
         if (req.rfind("GET /api/status", 0) == 0) {
             auto st = get_stats();
             auto stb = get_stability();
+            auto prof = get_profile();
             resp_json << "{"
                       << "\"version\":\"" << VIRUS_VERSION << "\","
+                      << "\"profile_name\":\"" << sb_detail::json_escape(prof.profile_name) << "\","
                       << "\"rule_generation\":" << rule_engine_.generation() << ","
                       << "\"direct_bypass\":" << (is_direct_bypass() ? "true" : "false") << ","
                       << "\"singbox_running\":" << (singbox_.is_running() ? "true" : "false") << ","
@@ -813,17 +923,17 @@ private:
         } else if (req.rfind("POST /api/profile", 0) == 0) {
             ProxifierProfile next;
             if (parse_ppx_xml(body, next)) {
-                apply_profile(next, false);
+                apply_profile(next, false, false);
                 resp_json << "{\"ok\":true,\"generation\":" << rule_engine_.generation() << "}";
             } else {
                 code = 400;
                 resp_json << "{\"ok\":false,\"error\":\"Invalid PPX XML\"}";
             }
         } else if (req.rfind("POST /api/bypass/on", 0) == 0) {
-            set_direct_bypass(true);
+            set_direct_bypass(true, false);
             resp_json << "{\"ok\":true,\"direct_bypass\":true}";
         } else if (req.rfind("POST /api/bypass/off", 0) == 0) {
-            set_direct_bypass(false);
+            set_direct_bypass(false, false);
             resp_json << "{\"ok\":true,\"direct_bypass\":false}";
         } else {
             code = 404;
@@ -865,6 +975,9 @@ private:
 
     mutable std::mutex conn_mu_;
     std::deque<std::shared_ptr<LiveConn>> connections_;
+    std::map<std::string, std::shared_ptr<LiveConn>> clash_conns_;
+    uint64_t last_clash_up_ = 0;
+    uint64_t last_clash_dn_ = 0;
 
     mutable std::mutex log_mu_;
     std::deque<LogEntry> logs_;

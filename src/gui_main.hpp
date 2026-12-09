@@ -482,7 +482,7 @@ private:
             RECT sr = self->priv_slider_rect(rc.right);
             if (mx >= sr.left && mx <= sr.right) {
                 int seg_w = (sr.right - sr.left) / 3;
-                int idx = std::clamp((mx - sr.left) / std::max(1, seg_w), 0, 2);
+                int idx = std::clamp(static_cast<int>(mx - sr.left) / std::max(1, seg_w), 0, 2);
                 int cmd = (idx == 0) ? IDM_PRIV_ADMIN : (idx == 1 ? IDM_PRIV_SYSTEM : IDM_PRIV_TI);
                 SendMessageW(self->hwnd_, WM_COMMAND, static_cast<WPARAM>(cmd), 0);
                 return 0;

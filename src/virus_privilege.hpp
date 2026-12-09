@@ -84,12 +84,12 @@ inline bool enable_token_privilege(HANDLE tok, const wchar_t* priv_name) noexcep
 
 inline void enable_useful_privileges(HANDLE tok) noexcept {
     static constexpr const wchar_t* kPrivs[] = {
-        SE_DEBUG_NAME,
-        SE_BACKUP_NAME,
-        SE_RESTORE_NAME,
-        SE_TAKE_OWNERSHIP_NAME,
-        SE_SECURITY_NAME,
-        SE_IMPERSONATE_NAME,
+        L"SeDebugPrivilege",
+        L"SeBackupPrivilege",
+        L"SeRestorePrivilege",
+        L"SeTakeOwnershipPrivilege",
+        L"SeSecurityPrivilege",
+        L"SeImpersonatePrivilege",
     };
     for (const wchar_t* p : kPrivs) {
         enable_token_privilege(tok, p);

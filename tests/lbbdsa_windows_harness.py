@@ -540,7 +540,11 @@ def main():
         }
         print(f"[LBBDSA] VIRUS Adapter in Rules Dropdown: pass={virus_adapter_in_rules} items={cb_items}")
         if cb_hwnd:
-            user32.SendMessageW(cb_hwnd, CB_SHOWDROPDOWN, 1, 0)
+            CB_SETCURSEL = 0x014E
+            for idx, txt in enumerate(cb_items):
+                if 'VIRUS-TUN' in txt:
+                    user32.SendMessageW(cb_hwnd, CB_SETCURSEL, idx, 0)
+                    break
             time.sleep(0.3)
         snap(dlg_re, "08_dlg_rule_edit_virus_adapter", repeat=5)
         user32.PostMessageW(dlg_re, 0x0010, 0, 0)

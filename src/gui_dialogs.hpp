@@ -931,7 +931,7 @@ inline bool show_adapter_dpi_settings_dialog(HWND parent, AppSettings& settings)
     st.ed_name = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 128, 57, 176, 23, 7001, WS_EX_CLIENTEDGE);
     mk(L"STATIC", L"TUN Stack:", 0, 320, 60, 74, 18);
     st.cb_stack = mk(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, 398, 57, 126, 110, 7002);
-    SendMessageW(st.cb_stack, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"mixed (Recommended)"));
+    SendMessageW(st.cb_stack, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"mixed (Default)"));
     SendMessageW(st.cb_stack, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"system"));
     SendMessageW(st.cb_stack, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"gvisor"));
 
@@ -951,7 +951,7 @@ inline bool show_adapter_dpi_settings_dialog(HWND parent, AppSettings& settings)
     st.ed_excl = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 128, 181, 396, 23, 7006, WS_EX_CLIENTEDGE);
 
     // Group 2: GreenDPI Circumvention & Encrypted DoH
-    mk(L"BUTTON", L"GreenDPI Circumvention & Encrypted DNS-over-HTTPS (Default: ON)", BS_GROUPBOX, 14, 226, 526, 216, 0, 0, true);
+    mk(L"BUTTON", L"GreenDPI Circumvention && Encrypted DNS-over-HTTPS (Default: ON)", BS_GROUPBOX, 14, 226, 526, 216, 0, 0, true);
     st.chk_dpi_en = mk(L"BUTTON", L"Enable DPI Circumvention by Default (Zero-Restart)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 248, 360, 20);
     st.chk_sni_mid = mk(L"BUTTON", L"Surgical SNI-Midpoint Split (2.2 KB Post-Quantum ML-KEM Safe)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 274, 460, 20);
     st.chk_tls_rec = mk(L"BUTTON", L"RFC 8446 TLS Record-Layer Split (Fallback for Deep DPI)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 300, 420, 20);

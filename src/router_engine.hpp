@@ -695,7 +695,7 @@ private:
         }
 
         auto lc = register_connection(app_name, pid, is64, target_host, target_port, eval.rule_name,
-                                      apply_dpi ? (eval.action_label + " [DPI]") : eval.action_label);
+                                      (apply_dpi && eval.action_label.find("DPI") == std::string::npos) ? (eval.action_label + " [DPI]") : eval.action_label);
         std::string app_tag = app_name + (is64 ? " *64" : "") + (pid ? " (" + std::to_string(pid) + ")" : "");
         std::string target_str = target_host + ":" + std::to_string(target_port);
 
@@ -718,7 +718,7 @@ private:
             if (adapter_monitor_.find_up_adapter(eval.bind_interface, ex, custom_if)) bind_if = custom_if;
         }
         std::string err;
-        std::string used_desc = apply_dpi ? (eval.action_label + " [DPI]") : eval.action_label;
+        std::string used_desc = (apply_dpi && eval.action_label.find("DPI") == std::string::npos) ? (eval.action_label + " [DPI]") : eval.action_label;
         UniqueSocket remote;
 
         if (eval.action_type == ActionType::DIRECT) {

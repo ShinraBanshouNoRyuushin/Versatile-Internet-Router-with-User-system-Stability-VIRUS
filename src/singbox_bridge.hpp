@@ -161,6 +161,27 @@ inline bool wildcard_ip_to_cidr(const std::string& tok, std::string& cidr_out) {
     return true;
 }
 
+inline std::string proc_to_path_regex(const std::string& pattern) {
+    // Convert a Windows executable name or wildcard (e.g. "taiga.exe", "msedge*") into a
+    // Go RE2 case-insensitive process_path_regex matching the basename at end of full path.
+    std::string re = "(?i)(^|[\\\\/])";
+    for (char c : pattern) {
+        if (c == '*') {
+            re += "[^\\\\/]*";
+        } else if (c == '?') {
+            re += "[^\\\\/]";
+        } else if (c == '.' || c == '+' || c == '(' || c == ')' || c == '[' || c == ']' ||
+                   c == '{' || c == '}' || c == '^' || c == '$' || c == '|' || c == '\\') {
+            re.push_back('\\');
+            re.push_back(c);
+        } else {
+            re.push_back(c);
+        }
+    }
+    re.push_back('$');
+    return re;
+}
+
 inline std::filesystem::path utf8_fs_path(const std::string& s) {
     return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
 }
@@ -286,19 +307,21 @@ inline std::string generate_singbox_config_json(const ProxifierProfile& prof,
     std::string default_direct_out = use_dpi_default ? "virus-dpi" : "direct";
     std::string final_outbound = default_direct_out;
 
-    os << "  \"route\": {\n";
-    if (!phys_uplink.empty()) {
-        os << "    \"default_interface\": \"" << sb_detail::json_escape(phys_uplink) << "\",\n";
-    } else {
-        os << "    \"auto_detect_interface\": true,\n";
-    }
-    os << "    \"rules\": [\n";
+    os << "  \"route\": {\n"
+       << "    \"auto_detect_interface\": true,\n"
+       << "    \"rules\": [\n";
     if (settings.adapter_sniff) {
         os << "      { \"action\": \"sniff\" },\n";
     }
-    // Critical loop-guard: VIRUS.exe, sing-box.exe, and private/UDP DNS always go straight out physical uplink
+    // Critical loop-guard (case-insensitive): VIRUS.exe, sing-box.exe, and private/UDP always bypass DPI proxy loop
+    std::vector<std::string> guard_re = {
+        sb_detail::proc_to_path_regex("VIRUS.exe"),
+        sb_detail::proc_to_path_regex("sing-box.exe"),
+        sb_detail::proc_to_path_regex("SingGreenRouter.exe"),
+        sb_detail::proc_to_path_regex("GreenTunnel.exe"),
+    };
     os << "      {\n"
-       << "        \"process_name\": [\"VIRUS.exe\", \"sing-box.exe\", \"SingGreenRouter.exe\", \"GreenTunnel.exe\"],\n"
+       << "        \"process_path_regex\": " << sb_detail::json_str_array(guard_re) << ",\n"
        << "        \"outbound\": \"direct\"\n"
        << "      },\n"
        << "      {\n"
@@ -358,8 +381,8 @@ inline std::string generate_singbox_config_json(const ProxifierProfile& prof,
                 std::string base = app;
                 size_t sl = base.find_last_of("\\/");
                 if (sl != std::string::npos) base = base.substr(sl + 1);
-                if (base.find('*') == std::string::npos && base.find('?') == std::string::npos) {
-                    procs.push_back(base);
+                if (!base.empty()) {
+                    procs.push_back(sb_detail::proc_to_path_regex(base));
                 }
             }
 
@@ -423,7 +446,7 @@ inline std::string generate_singbox_config_json(const ProxifierProfile& prof,
             }
 
             os << ",\n      {\n";
-            if (!procs.empty())           os << "        \"process_name\": " << sb_detail::json_str_array(procs) << ",\n";
+            if (!procs.empty())           os << "        \"process_path_regex\": " << sb_detail::json_str_array(procs) << ",\n";
             if (!domains.empty())         os << "        \"domain\": " << sb_detail::json_str_array(domains) << ",\n";
             if (!domain_suffixes.empty()) os << "        \"domain_suffix\": " << sb_detail::json_str_array(domain_suffixes) << ",\n";
             if (!ip_cidrs.empty())        os << "        \"ip_cidr\": " << sb_detail::json_str_array(ip_cidrs) << ",\n";
@@ -886,7 +909,7 @@ private:
         }
         // Brief Wintun handle release pause prevents Windows TUN re-creation contention on rapid profile switches
         if (had_proc) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
         }
 #endif
     }

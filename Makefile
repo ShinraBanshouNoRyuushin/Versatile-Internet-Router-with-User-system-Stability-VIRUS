@@ -8,7 +8,7 @@ LDFLAGS_TEST := -static -static-libgcc -static-libstdc++ -lws2_32 -liphlpapi -lw
 
 all: VIRUS.exe test_virus_core.exe
 
-virus_res.o: src/virus.rc src/virus.manifest
+virus_res.o: src/virus.rc src/virus.manifest src/virus.ico
 	$(WINDRES) src/virus.rc -O coff -o virus_res.o
 
 VIRUS.exe: src/main.cpp virus_res.o src/version.hpp src/app_settings.hpp src/dpi_engine.hpp src/dns_resolver.hpp src/ppx_config.hpp src/rule_engine.hpp src/adapter_monitor.hpp src/stability_guard.hpp src/proxy_client.hpp src/singbox_bridge.hpp src/router_engine.hpp src/gui_dialogs.hpp src/gui_main.hpp

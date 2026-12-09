@@ -355,7 +355,7 @@ def main():
         log_text = open("virus_live.log", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("virus_live.log") else ""
         log_lines = [ln for ln in log_text.splitlines() if ln.strip()]
         ansi_clean = ("\x1b[" not in log_text)
-        log_ok = len(log_lines) >= 2 and ("VIRUS v1.2.0 started" in log_text) and ansi_clean
+        log_ok = len(log_lines) >= 2 and ("VIRUS v1.3.0 started" in log_text) and ansi_clean
         sb_cfg_text = open("singbox_runtime.json", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("singbox_runtime.json") else ""
         sb_cfg_ok = ('"action": "sniff"' in sb_cfg_text) and ('"interface_name": "VIRUS-TUN"' in sb_cfg_text) and ('"tag": "virus-dpi"' in sb_cfg_text) and ('"stack": "mixed"' in sb_cfg_text)
         report["checks"]["persistence_and_logging"] = {
@@ -368,9 +368,75 @@ def main():
         print(f"[LBBDSA] Persistence & Logging: ini={ini_ok} log={log_ok} ({len(log_lines)} lines) sb_cfg={sb_cfg_ok}")
         assert ini_ok and log_ok and sb_cfg_ok, f"Persistence/logging check failed! ini={ini_ok} log={log_ok} sb_cfg={sb_cfg_ok}"
 
+        # Check 1d: Embedded EXE File Icon Verification (ExtractIconExW on VIRUS.exe)
+        shell32 = ctypes.windll.shell32
+        exe_icon_count = shell32.ExtractIconExW(str(exe_path), -1, None, None, 0)
+        report["checks"]["embedded_exe_file_icon"] = {
+            "pass": exe_icon_count >= 1,
+            "icon_count": int(exe_icon_count),
+        }
+        print(f"[LBBDSA] Embedded VIRUS.exe File Icon: count={exe_icon_count}")
+        assert exe_icon_count >= 1, f"VIRUS.exe has no embedded file icon! count={exe_icon_count}"
+
+        # Check 1e: True Transparent TUN -> GreenDPI Test (ZERO Manual Proxy Config + Case-Insensitive Process Match!)
+        # Load a profile with ZERO proxies and mixed-case 'PyThOn.ExE' routed to VIRUS-TUN
+        ppx_transparent = f'''<?xml version="1.0" encoding="UTF-8"?>
+<ProxifierProfile version="102" platform="Windows" product_id="0" product_minver="400">
+  <Options>
+    <HandleDirectConnections enabled="false"/>
+    <ConnectionLoopDetection enabled="false"/>
+    <VirusExtensions tun_enabled="true" local_proxy_port="{VIRUS_PROXY_PORT}" singbox_clash_port="19090" auto_failover_to_direct="true"/>
+  </Options>
+  <ProxyList/>
+  <ChainList/>
+  <RuleList>
+    <Rule enabled="true">
+      <Name>DPI Circumvention</Name>
+      <Applications>PyThOn.ExE</Applications>
+      <Action type="Direct" interface="VIRUS-TUN"/>
+    </Rule>
+    <Rule enabled="true">
+      <Name>Default</Name>
+      <Action type="Direct"/>
+    </Rule>
+  </RuleList>
+</ProxifierProfile>'''
+        ctrl_api("/api/profile", "POST", ppx_transparent)
+        time.sleep(1.5)
+        st_pre_trans = ctrl_api("/api/status")
+        splits_before_trans = st_pre_trans.get("dpi_splits", 0)
+        import ssl
+        trans_ok = False
+        trans_err = ""
+        try:
+            ctx = ssl.create_default_context()
+            with socket.create_connection(("1.1.1.1", 443), timeout=8) as raw_s:
+                with ctx.wrap_socket(raw_s, server_hostname="cloudflare.com") as tls_s:
+                    tls_s.sendall(b"HEAD / HTTP/1.1\r\nHost: cloudflare.com\r\nConnection: close\r\n\r\n")
+                    hdr_resp = tls_s.recv(256).decode(errors="replace")
+                    trans_ok = ("HTTP/1." in hdr_resp)
+        except Exception as ex:
+            trans_err = str(ex)
+        time.sleep(0.5)
+        st_post_trans = ctrl_api("/api/status")
+        splits_after_trans = st_post_trans.get("dpi_splits", 0)
+        sb_trans_cfg = open("singbox_runtime.json", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("singbox_runtime.json") else ""
+        schema_ok = ('"auto_detect_interface": true' in sb_trans_cfg) and ('"default_interface"' not in sb_trans_cfg) and ('"process_path_regex"' in sb_trans_cfg)
+        trans_pass = trans_ok and schema_ok and (splits_after_trans > splits_before_trans)
+        report["checks"]["transparent_tun_zero_manual_proxy_dpi"] = {
+            "pass": trans_pass,
+            "direct_tls_ok": trans_ok,
+            "schema_auto_detect_and_case_insensitive_regex": schema_ok,
+            "dpi_splits_before": splits_before_trans,
+            "dpi_splits_after": splits_after_trans,
+            "error": trans_err,
+        }
+        print(f"[LBBDSA] Transparent TUN Zero-Manual-Proxy GreenDPI: pass={trans_pass} tls={trans_ok} splits={splits_before_trans}->{splits_after_trans} err={trans_err}")
+        assert trans_pass, f"Transparent TUN DPI test failed: {report['checks']['transparent_tun_zero_manual_proxy_dpi']}"
+
         # Check 2: Zero-Restart Hot-Shift (Direct -> Proxy -> Direct Bypass -> Active -> Block -> Direct)
         pid_before = proc.pid
-        sb_pid_before = status.get("singbox_pid")
+        sb_pid_before = ctrl_api("/api/status").get("singbox_pid")
 
         socks_before = socks5_hits
         ok_a, _ = http_via_virus_proxy("/phase-a-direct")

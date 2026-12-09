@@ -1286,6 +1286,7 @@ private:
             if (sfi.hIcon) DestroyIcon(sfi.hIcon);
         }
         ListView_SetImageList(lv_conns_, img_apps_, LVSIL_SMALL);
+        engine_.set_ui_app_icons_count(ImageList_GetImageCount(img_apps_));
     }
 
     int get_app_icon_index(const std::string& process_path, const std::string& app_name, uint32_t pid) {
@@ -1322,7 +1323,10 @@ private:
             if (SHGetFileInfoW(wpath.c_str(), 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON) && sfi.hIcon) {
                 int added = ImageList_AddIcon(img_apps_, sfi.hIcon);
                 DestroyIcon(sfi.hIcon);
-                if (added >= 0) icon_idx = added;
+                if (added >= 0) {
+                    icon_idx = added;
+                    engine_.set_ui_app_icons_count(ImageList_GetImageCount(img_apps_));
+                }
             }
         }
         if (app_icon_cache_.size() > 512) app_icon_cache_.clear();

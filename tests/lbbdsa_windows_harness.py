@@ -607,10 +607,10 @@ def main():
         LVM_GETITEMCOUNT = 0x1004
         LVSIL_SMALL = 1
         himl = user32.SendMessageW(lv_conns, LVM_GETIMAGELIST, LVSIL_SMALL, 0) if lv_conns else 0
-        comctl32 = ctypes.windll.comctl32
-        img_cnt = comctl32.ImageList_GetImageCount(ctypes.c_void_p(himl)) if himl else 0
+        st_ico = ctrl_api("/api/status")
+        img_cnt = int(st_ico.get("app_icons_count", 0))
         lv_rows = user32.SendMessageW(lv_conns, LVM_GETITEMCOUNT, 0, 0) if lv_conns else 0
-        icons_pass = bool(lv_conns) and bool(himl) and img_cnt >= 1 and lv_rows >= 1
+        icons_pass = bool(lv_conns) and bool(himl) and img_cnt >= 2 and lv_rows >= 1
         report["checks"]["connections_listview_app_icons"] = {
             "pass": icons_pass,
             "lv_hwnd": int(lv_conns or 0),

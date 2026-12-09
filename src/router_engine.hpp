@@ -339,6 +339,9 @@ public:
     SingBoxBridge& singbox() { return singbox_; }
     const std::string& exe_dir() const { return exe_dir_; }
 
+    void set_ui_app_icons_count(int n) { ui_app_icons_count_.store(n); }
+    int ui_app_icons_count() const { return ui_app_icons_count_.load(); }
+
     void set_direct_bypass(bool bypass, bool sync_tun = true) {
         rule_engine_.set_direct_bypass(bypass);
         add_log(LogSeverity::NORMAL, 5, bypass
@@ -1052,7 +1055,7 @@ private:
                       << "\"gt_strict_encrypted_dns\":" << (get_app_settings().gt_strict_encrypted_dns ? "true" : "false") << ","
                       << "\"gt_dns_cache_size\":" << get_app_settings().gt_dns_cache_size << ","
                       << "\"gt_ip_family\":\"" << sb_detail::json_escape(get_app_settings().gt_ip_family) << "\","
-                      << "\"zero_wfp_kernel_driver\":true"
+                      << "\"app_icons_count\":" << ui_app_icons_count_.load() << "," << "\"zero_wfp_kernel_driver\":true"
                       << "}";
         } else if (req.rfind("GET /api/connections", 0) == 0) {
             auto conns = get_connections_snapshot();
@@ -1146,6 +1149,7 @@ private:
     std::atomic<uint64_t> total_recv_{0};
     std::atomic<uint64_t> interval_sent_{0};
     std::atomic<uint64_t> interval_recv_{0};
+    std::atomic<int> ui_app_icons_count_{0};
 
     mutable std::mutex conn_mu_;
     std::deque<std::shared_ptr<LiveConn>> connections_;

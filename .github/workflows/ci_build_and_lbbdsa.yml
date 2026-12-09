@@ -12,6 +12,10 @@ on:
         default: "false"
         type: string
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
@@ -108,3 +112,10 @@ jobs:
             dist/VIRUS_v1_2_0_Win64.zip
             dist/LBBDSA_Evidence_v1_2_0.zip
             dist/SHA256SUMS.txt
+
+      - name: Publish LBBDSA CI Telemetry Summary
+        if: always()
+        shell: pwsh
+        run: |
+          "## VIRUS Windows VM CI & LBBDSA Summary" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- **Ref:** `${{ github.ref_name }}` | **Commit:** `${{ github.sha }}` | **Status:** `${{ job.status }}`" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append

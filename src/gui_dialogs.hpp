@@ -1,5 +1,6 @@
 #pragma once
 #include "ppx_config.hpp"
+#include "app_settings.hpp"
 #include "proxy_client.hpp"
 #include "router_engine.hpp"
 #include "stability_guard.hpp"
@@ -385,7 +386,9 @@ inline bool show_proxy_servers_dialog(HWND parent, ProxifierProfile& prof, uint3
 }
 
 // ---------- Add / Edit Rule Sub-Dialog ----------
-inline bool show_rule_edit_dialog(HWND parent, ProxificationRule& rule, const ProxifierProfile& prof, bool is_new, const std::vector<AdapterInfo>& adapters = {}) {
+inline bool show_rule_edit_dialog(HWND parent, ProxificationRule& rule, const ProxifierProfile& prof, bool is_new,
+                                  const std::vector<AdapterInfo>& adapters = {},
+                                  const std::string& virus_adapter_name = "VIRUS-TUN") {
     struct ActionOpt { ActionType type; int id; std::string bind_if; std::wstring label; };
     struct State {
         ProxificationRule* rule;
@@ -396,13 +399,33 @@ inline bool show_rule_edit_dialog(HWND parent, ProxificationRule& rule, const Pr
         HWND ed_name, ed_apps, ed_targets, ed_ports, cb_action;
     } st{&rule};
 
-    st.opts.push_back({ActionType::DIRECT, 0, "", L"Direct"});
+    st.opts.push_back({ActionType::DIRECT, 0, "", L"Direct (Default / GreenDPI)"});
     st.opts.push_back({ActionType::BLOCK, 0, "", L"Block"});
-    bool seen_rule_if = rule.bind_interface.empty();
+
+    // Always expose VIRUS's own virtual adapter first so users can explicitly route apps through it
+    std::string vname = virus_adapter_name.empty() ? "VIRUS-TUN" : virus_adapter_name;
+    std::string vname_lo = AdapterMonitor::to_lower_copy(vname);
+    bool v_is_up = false;
     for (const auto& a : adapters) {
-        if (a.is_virus_tun || a.friendly_name.empty()) continue;
-        if (AdapterMonitor::to_lower_copy(a.friendly_name) == AdapterMonitor::to_lower_copy(rule.bind_interface)) seen_rule_if = true;
-        st.opts.push_back({ActionType::DIRECT, 0, a.friendly_name, utf8_to_wide("Direct via Adapter: " + a.friendly_name + (a.is_up ? " [Up]" : " [Down]"))});
+        if (a.is_virus_tun || AdapterMonitor::to_lower_copy(a.friendly_name) == vname_lo) {
+            if (a.is_up) v_is_up = true;
+        }
+    }
+    bool seen_rule_if = rule.bind_interface.empty();
+    if (AdapterMonitor::to_lower_copy(rule.bind_interface) == vname_lo) seen_rule_if = true;
+    st.opts.push_back({
+        ActionType::DIRECT, 0, vname,
+        utf8_to_wide("Direct via Adapter: " + vname + (v_is_up ? " [VIRUS DPI TUN - Up]" : " [VIRUS DPI TUN]"))
+    });
+
+    for (const auto& a : adapters) {
+        if (a.friendly_name.empty()) continue;
+        std::string lo = AdapterMonitor::to_lower_copy(a.friendly_name);
+        if (lo == vname_lo) continue; // Already listed at top as VIRUS's own adapter
+        if (lo == AdapterMonitor::to_lower_copy(rule.bind_interface)) seen_rule_if = true;
+        std::string tag = a.is_virus_tun ? (a.is_up ? " [VIRUS TUN - Up]" : " [VIRUS TUN]")
+                                         : (a.is_up ? " [Up]" : " [Down]");
+        st.opts.push_back({ActionType::DIRECT, 0, a.friendly_name, utf8_to_wide("Direct via Adapter: " + a.friendly_name + tag)});
     }
     if (!seen_rule_if && !rule.bind_interface.empty()) {
         st.opts.push_back({ActionType::DIRECT, 0, rule.bind_interface, utf8_to_wide("Direct via Adapter: " + rule.bind_interface + " [Offline]")});
@@ -507,10 +530,12 @@ inline bool show_rule_edit_dialog(HWND parent, ProxificationRule& rule, const Pr
 }
 
 // ---------- Proxification Rules Dialog (Proxifier v4 Style) ----------
-inline bool show_rules_dialog(HWND parent, ProxifierProfile& prof, const std::vector<AdapterInfo>& adapters = {}) {
+inline bool show_rules_dialog(HWND parent, ProxifierProfile& prof, const std::vector<AdapterInfo>& adapters = {},
+                              const std::string& virus_adapter_name = "VIRUS-TUN") {
     struct State {
         ProxifierProfile working;
         std::vector<AdapterInfo> adapters;
+        std::string virus_adapter_name;
         bool ok = false;
         bool done = false;
         bool populating = false;
@@ -543,7 +568,7 @@ inline bool show_rules_dialog(HWND parent, ProxifierProfile& prof, const std::ve
             }
             populating = false;
         }
-    } st{prof, adapters};
+    } st{prof, adapters, virus_adapter_name};
 
     static const wchar_t* CLS = L"VIRUS_RulesDlg";
     static bool reg = false;
@@ -572,7 +597,7 @@ inline bool show_rules_dialog(HWND parent, ProxifierProfile& prof, const std::ve
                 if (id == 6001) { // Add
                     ProxificationRule r;
                     r.name = "New Rule";
-                    if (show_rule_edit_dialog(h, r, s->working, true, s->adapters)) {
+                    if (show_rule_edit_dialog(h, r, s->working, true, s->adapters, s->virus_adapter_name)) {
                         // Insert right above Default rule if present
                         size_t pos = s->working.rules.empty() ? 0 : s->working.rules.size() - 1;
                         s->working.rules.insert(s->working.rules.begin() + static_cast<ptrdiff_t>(pos), r);
@@ -581,7 +606,7 @@ inline bool show_rules_dialog(HWND parent, ProxifierProfile& prof, const std::ve
                     return 0;
                 }
                 if (id == 6002 && sel >= 0 && sel < static_cast<int>(s->working.rules.size())) { // Edit
-                    if (show_rule_edit_dialog(h, s->working.rules[static_cast<size_t>(sel)], s->working, false, s->adapters)) {
+                    if (show_rule_edit_dialog(h, s->working.rules[static_cast<size_t>(sel)], s->working, false, s->adapters, s->virus_adapter_name)) {
                         s->populate(sel);
                     }
                     return 0;
@@ -747,6 +772,211 @@ inline bool show_name_resolution_dialog(HWND parent, ProxifierProfile& prof) {
     DeleteObject(st.font);
     if (st.ok) {
         prof.options.resolve = st.res;
+        return true;
+    }
+    return false;
+}
+
+
+// ---------- Adapter & GreenDPI Settings Dialog (v1.2.0) ----------
+inline bool show_adapter_dpi_settings_dialog(HWND parent, AppSettings& settings) {
+    struct State {
+        AppSettings working;
+        bool ok = false;
+        bool done = false;
+        HFONT font = nullptr;
+        HFONT font_b = nullptr;
+        HWND chk_tun_en, ed_name, ed_ipv4, ed_ipv6, ed_mtu, cb_stack;
+        HWND chk_auto_route, chk_strict_route, chk_sniff, ed_excl;
+        HWND chk_dpi_en, chk_sni_mid, chk_tls_rec, ed_frag_sz, ed_frag_delay;
+        HWND chk_doh_en, ed_doh_pri, ed_doh_fb;
+
+        void load_to_controls() {
+            SendMessageW(chk_tun_en, BM_SETCHECK, working.adapter_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+            SetWindowTextW(ed_name, utf8_to_wide(working.effective_adapter_name()).c_str());
+            SetWindowTextW(ed_ipv4, utf8_to_wide(working.adapter_ipv4).c_str());
+            SetWindowTextW(ed_ipv6, utf8_to_wide(working.adapter_ipv6).c_str());
+            SetWindowTextW(ed_mtu, std::to_wstring(working.adapter_mtu).c_str());
+            int stack_idx = 0;
+            if (working.adapter_stack == "system") stack_idx = 1;
+            else if (working.adapter_stack == "gvisor") stack_idx = 2;
+            SendMessageW(cb_stack, CB_SETCURSEL, stack_idx, 0);
+            SendMessageW(chk_auto_route, BM_SETCHECK, working.adapter_auto_route ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chk_strict_route, BM_SETCHECK, working.adapter_strict_route ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chk_sniff, BM_SETCHECK, working.adapter_sniff ? BST_CHECKED : BST_UNCHECKED, 0);
+            SetWindowTextW(ed_excl, utf8_to_wide(working.adapter_exclude_cidrs).c_str());
+
+            SendMessageW(chk_dpi_en, BM_SETCHECK, working.dpi_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chk_sni_mid, BM_SETCHECK, working.dpi_sni_midpoint ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chk_tls_rec, BM_SETCHECK, working.dpi_tls_records ? BST_CHECKED : BST_UNCHECKED, 0);
+            SetWindowTextW(ed_frag_sz, std::to_wstring(working.dpi_fragment_size).c_str());
+            SetWindowTextW(ed_frag_delay, std::to_wstring(working.dpi_fragment_delay_ms).c_str());
+
+            SendMessageW(chk_doh_en, BM_SETCHECK, working.doh_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+            SetWindowTextW(ed_doh_pri, utf8_to_wide(working.doh_primary).c_str());
+            SetWindowTextW(ed_doh_fb, utf8_to_wide(working.doh_fallback).c_str());
+        }
+    } st{settings};
+
+    static const wchar_t* CLS = L"VIRUS_AdapterDpiDlg";
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
+            auto* s = reinterpret_cast<State*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+            if (m == WM_CREATE) {
+                SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams));
+                return 0;
+            }
+            if (!s) return DefWindowProcW(h, m, w, l);
+            if (m == WM_COMMAND) {
+                int id = LOWORD(w);
+                if (id == 7101) { // Reset Defaults
+                    AppSettings def;
+                    s->working.adapter_enabled = def.adapter_enabled;
+                    s->working.adapter_name = def.adapter_name;
+                    s->working.adapter_ipv4 = def.adapter_ipv4;
+                    s->working.adapter_ipv6 = def.adapter_ipv6;
+                    s->working.adapter_mtu = def.adapter_mtu;
+                    s->working.adapter_stack = def.adapter_stack;
+                    s->working.adapter_auto_route = def.adapter_auto_route;
+                    s->working.adapter_strict_route = def.adapter_strict_route;
+                    s->working.adapter_sniff = def.adapter_sniff;
+                    s->working.adapter_exclude_cidrs = def.adapter_exclude_cidrs;
+                    s->working.dpi_enabled = def.dpi_enabled;
+                    s->working.dpi_fragment_size = def.dpi_fragment_size;
+                    s->working.dpi_sni_midpoint = def.dpi_sni_midpoint;
+                    s->working.dpi_tls_records = def.dpi_tls_records;
+                    s->working.dpi_fragment_delay_ms = def.dpi_fragment_delay_ms;
+                    s->working.doh_enabled = def.doh_enabled;
+                    s->working.doh_primary = def.doh_primary;
+                    s->working.doh_fallback = def.doh_fallback;
+                    s->load_to_controls();
+                    return 0;
+                }
+                if (id == IDOK) {
+                    s->working.adapter_enabled = (SendMessageW(s->chk_tun_en, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    s->working.adapter_name = detail::trim_copy(get_window_text_utf8(s->ed_name));
+                    if (s->working.adapter_name.empty()) s->working.adapter_name = "VIRUS-TUN";
+                    s->working.adapter_ipv4 = detail::trim_copy(get_window_text_utf8(s->ed_ipv4));
+                    if (s->working.adapter_ipv4.empty()) s->working.adapter_ipv4 = "172.19.0.1/30";
+                    s->working.adapter_ipv6 = detail::trim_copy(get_window_text_utf8(s->ed_ipv6));
+                    try {
+                        int mtu = std::stoi(detail::trim_copy(get_window_text_utf8(s->ed_mtu)));
+                        s->working.adapter_mtu = std::clamp(mtu, 1280, 9000);
+                    } catch (...) { s->working.adapter_mtu = 1500; }
+                    int sidx = static_cast<int>(SendMessageW(s->cb_stack, CB_GETCURSEL, 0, 0));
+                    s->working.adapter_stack = (sidx == 1) ? "system" : (sidx == 2 ? "gvisor" : "mixed");
+                    s->working.adapter_auto_route = (SendMessageW(s->chk_auto_route, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    s->working.adapter_strict_route = (SendMessageW(s->chk_strict_route, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    s->working.adapter_sniff = (SendMessageW(s->chk_sniff, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    s->working.adapter_exclude_cidrs = detail::trim_copy(get_window_text_utf8(s->ed_excl));
+
+                    s->working.dpi_enabled = (SendMessageW(s->chk_dpi_en, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    s->working.dpi_sni_midpoint = (SendMessageW(s->chk_sni_mid, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    s->working.dpi_tls_records = (SendMessageW(s->chk_tls_rec, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    try {
+                        int fsz = std::stoi(detail::trim_copy(get_window_text_utf8(s->ed_frag_sz)));
+                        s->working.dpi_fragment_size = std::clamp(fsz, 1, 1400);
+                    } catch (...) { s->working.dpi_fragment_size = 40; }
+                    try {
+                        int fdl = std::stoi(detail::trim_copy(get_window_text_utf8(s->ed_frag_delay)));
+                        s->working.dpi_fragment_delay_ms = std::clamp(fdl, 0, 500);
+                    } catch (...) { s->working.dpi_fragment_delay_ms = 0; }
+
+                    s->working.doh_enabled = (SendMessageW(s->chk_doh_en, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    s->working.doh_primary = detail::trim_copy(get_window_text_utf8(s->ed_doh_pri));
+                    if (s->working.doh_primary.empty()) s->working.doh_primary = "https://1.1.1.1/dns-query";
+                    s->working.doh_fallback = detail::trim_copy(get_window_text_utf8(s->ed_doh_fb));
+                    if (s->working.doh_fallback.empty()) s->working.doh_fallback = "https://8.8.8.8/dns-query";
+
+                    s->ok = true;
+                    s->done = true;
+                    return 0;
+                }
+                if (id == IDCANCEL) { s->done = true; return 0; }
+            }
+            if (m == WM_CLOSE) { s->done = true; return 0; }
+            return DefWindowProcW(h, m, w, l);
+        };
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+        wc.lpszClassName = CLS;
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+
+    RECT pr{};
+    GetWindowRect(parent, &pr);
+    int W = 568, H = 534;
+    int X = pr.left + ((pr.right - pr.left) - W) / 2;
+    int Y = pr.top + ((pr.bottom - pr.top) - H) / 2;
+
+    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, CLS, L"Adapter & GreenDPI Settings — VIRUS",
+                               WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, X, Y, W, H, parent, nullptr, GetModuleHandleW(nullptr), &st);
+    st.font = create_ui_font(9, false);
+    st.font_b = create_ui_font(9, true);
+    auto mk = [&](const wchar_t* cls, const wchar_t* txt, DWORD style, int x, int y, int w, int h, int id = 0, DWORD ex = 0, bool bold = false) {
+        HWND c = CreateWindowExW(ex, cls, txt, WS_CHILD | WS_VISIBLE | style, x, y, w, h, dlg, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), GetModuleHandleW(nullptr), nullptr);
+        SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(bold ? st.font_b : st.font), TRUE);
+        return c;
+    };
+
+    // Group 1: Virtual Network Adapter (Sing-box Wintun)
+    mk(L"BUTTON", L"Virtual Network Adapter (Sing-box Wintun — Zero Custom Kernel Driver)", BS_GROUPBOX, 14, 10, 526, 206, 0, 0, true);
+    st.chk_tun_en = mk(L"BUTTON", L"Enable VIRUS Virtual TUN Adapter", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 32, 260, 20);
+
+    mk(L"STATIC", L"Adapter Name:", 0, 28, 60, 96, 18);
+    st.ed_name = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 128, 57, 176, 23, 7001, WS_EX_CLIENTEDGE);
+    mk(L"STATIC", L"TUN Stack:", 0, 320, 60, 74, 18);
+    st.cb_stack = mk(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, 398, 57, 126, 110, 7002);
+    SendMessageW(st.cb_stack, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"mixed (Default)"));
+    SendMessageW(st.cb_stack, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"system"));
+    SendMessageW(st.cb_stack, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"gvisor"));
+
+    mk(L"STATIC", L"IPv4 CIDR:", 0, 28, 92, 96, 18);
+    st.ed_ipv4 = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 128, 89, 176, 23, 7003, WS_EX_CLIENTEDGE);
+    mk(L"STATIC", L"MTU:", 0, 320, 92, 74, 18);
+    st.ed_mtu = mk(L"EDIT", L"", WS_TABSTOP | ES_NUMBER, 398, 89, 126, 23, 7004, WS_EX_CLIENTEDGE);
+
+    mk(L"STATIC", L"IPv6 CIDR:", 0, 28, 124, 96, 18);
+    st.ed_ipv6 = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 128, 121, 396, 23, 7005, WS_EX_CLIENTEDGE);
+
+    st.chk_auto_route = mk(L"BUTTON", L"Auto Route", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 154, 110, 20);
+    st.chk_strict_route = mk(L"BUTTON", L"Strict Route", BS_AUTOCHECKBOX | WS_TABSTOP, 152, 154, 115, 20);
+    st.chk_sniff = mk(L"BUTTON", L"Protocol Sniffing (TLS/HTTP)", BS_AUTOCHECKBOX | WS_TABSTOP, 280, 154, 210, 20);
+
+    mk(L"STATIC", L"Exclude CIDRs:", 0, 28, 184, 96, 18);
+    st.ed_excl = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 128, 181, 396, 23, 7006, WS_EX_CLIENTEDGE);
+
+    // Group 2: GreenDPI Circumvention & Encrypted DoH
+    mk(L"BUTTON", L"GreenDPI Circumvention && Encrypted DNS-over-HTTPS (Default: ON)", BS_GROUPBOX, 14, 226, 526, 216, 0, 0, true);
+    st.chk_dpi_en = mk(L"BUTTON", L"Enable DPI Circumvention by Default (Zero-Restart)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 248, 360, 20);
+    st.chk_sni_mid = mk(L"BUTTON", L"Surgical SNI-Midpoint Split (2.2 KB Post-Quantum ML-KEM Safe)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 274, 460, 20);
+    st.chk_tls_rec = mk(L"BUTTON", L"RFC 8446 TLS Record-Layer Split (Fallback for Deep DPI)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 300, 420, 20);
+
+    mk(L"STATIC", L"Fallback Chunk (B):", 0, 28, 330, 118, 18);
+    st.ed_frag_sz = mk(L"EDIT", L"", WS_TABSTOP | ES_NUMBER, 150, 327, 92, 23, 7007, WS_EX_CLIENTEDGE);
+    mk(L"STATIC", L"Delay (ms):", 0, 268, 330, 74, 18);
+    st.ed_frag_delay = mk(L"EDIT", L"", WS_TABSTOP | ES_NUMBER, 346, 327, 92, 23, 7008, WS_EX_CLIENTEDGE);
+
+    st.chk_doh_en = mk(L"BUTTON", L"Enable Encrypted DNS-over-HTTPS (Prevent ISP DNS Poisoning)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 358, 460, 20);
+    mk(L"STATIC", L"Primary DoH:", 0, 28, 386, 92, 18);
+    st.ed_doh_pri = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 124, 383, 400, 23, 7009, WS_EX_CLIENTEDGE);
+    mk(L"STATIC", L"Fallback DoH:", 0, 28, 414, 92, 18);
+    st.ed_doh_fb = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 124, 411, 400, 23, 7010, WS_EX_CLIENTEDGE);
+
+    mk(L"BUTTON", L"Reset Defaults", WS_TABSTOP, 14, 456, 112, 28, 7101);
+    mk(L"BUTTON", L"OK", WS_TABSTOP | BS_DEFPUSHBUTTON, 360, 456, 86, 28, IDOK);
+    mk(L"BUTTON", L"Cancel", WS_TABSTOP, 454, 456, 86, 28, IDCANCEL);
+
+    st.load_to_controls();
+    run_modal_loop(dlg, parent, st.done);
+    DeleteObject(st.font);
+    DeleteObject(st.font_b);
+    if (st.ok) {
+        settings = std::move(st.working);
         return true;
     }
     return false;

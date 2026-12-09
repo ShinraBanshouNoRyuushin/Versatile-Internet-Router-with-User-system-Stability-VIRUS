@@ -7,10 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: "Publish Permanent GitHub Release v1.1.0"
+        description: "Publish Permanent GitHub Release v1.2.0"
         required: false
         default: "false"
         type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -34,9 +38,9 @@ jobs:
         shell: pwsh
         run: |
           windres src/virus.rc -O coff -o virus_res.o
-          g++ -std=c++23 -O2 -Wall -Wextra -municode -DUNICODE -D_UNICODE src/main.cpp virus_res.o -o VIRUS.exe -mwindows -static -static-libgcc -static-libstdc++ -lws2_32 -liphlpapi -lpsapi -lcomctl32 -lcomdlg32 -lshell32 -lgdi32 -lgdiplus -luser32 -ladvapi32
+          g++ -std=c++23 -O2 -Wall -Wextra -municode -DUNICODE -D_UNICODE src/main.cpp virus_res.o -o VIRUS.exe -mwindows -static -static-libgcc -static-libstdc++ -lws2_32 -liphlpapi -lpsapi -lcomctl32 -lcomdlg32 -lshell32 -lgdi32 -lgdiplus -luser32 -ladvapi32 -lwinhttp
           strip VIRUS.exe
-          g++ -std=c++23 -O2 -Wall -Wextra tests/test_virus_core.cpp -o test_virus_core.exe -static -static-libgcc -static-libstdc++ -lws2_32 -liphlpapi -lpsapi
+          g++ -std=c++23 -O2 -Wall -Wextra tests/test_virus_core.cpp -o test_virus_core.exe -static -static-libgcc -static-libstdc++ -lws2_32 -liphlpapi -lpsapi -lwinhttp
           .\test_virus_core.exe
 
       - name: Hydrate Official Sing-box v1.14.8 & Signed Wintun 0.14.1
@@ -62,9 +66,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/release_pkg | Out-Null
           Copy-Item VIRUS.exe, sing-box.exe, wintun.dll, README.md, LICENSE, CHANGELOG.md dist/release_pkg/
-          Compress-Archive -Path dist/release_pkg/* -DestinationPath dist/VIRUS_v1_1_0_Win64.zip -Force
-          Compress-Archive -Path lbbdsa_evidence/* -DestinationPath dist/LBBDSA_Evidence_v1_1_0.zip -Force
-          Get-FileHash dist/VIRUS_v1_1_0_Win64.zip, dist/LBBDSA_Evidence_v1_1_0.zip -Algorithm SHA256 |
+          Compress-Archive -Path dist/release_pkg/* -DestinationPath dist/VIRUS_v1_2_0_Win64.zip -Force
+          Compress-Archive -Path lbbdsa_evidence/* -DestinationPath dist/LBBDSA_Evidence_v1_2_0.zip -Force
+          Get-FileHash dist/VIRUS_v1_2_0_Win64.zip, dist/LBBDSA_Evidence_v1_2_0.zip -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)" } |
             Set-Content -Encoding ascii dist/SHA256SUMS.txt
           Get-Content dist/SHA256SUMS.txt
@@ -72,7 +76,7 @@ jobs:
       - name: Upload LBBDSA Evidence Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: VIRUS-LBBDSA-Evidence-v1.1.0
+          name: VIRUS-LBBDSA-Evidence-v1.2.0
           path: |
             lbbdsa_evidence/**
             dist/SHA256SUMS.txt
@@ -82,11 +86,11 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == 'true'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v1.1.0
-          name: "VIRUS v1.1.0 — Elevated Native TUN Routing, Adapter Binding & Persistent Profiles"
+          tag_name: v1.2.0
+          name: "VIRUS v1.2.0 — Merged GreenDPI Circumvention, Adapter Settings & Resilient Mixed TUN"
           generate_release_notes: false
           body: |
-            ## Versatile Internet Router with User-system Stability (VIRUS) `v1.1.0`
+            ## Versatile Internet Router with User-system Stability (VIRUS) `v1.2.0`
 
             Major field-fix release resolving real-world Windows 11 elevation, system-wide per-app/adapter routing, profile/settings persistence, live log capture, and UI/NIC rendering defects — while remaining **100% user-space** with **zero custom WFP kernel drivers** (`0` `Fecf` kernel pool leak risk).
 
@@ -102,9 +106,16 @@ jobs:
             - `virus_settings.ini` + `virus_live.log` persistence verification: **PASS**
             - Live Zero-Restart Hot-Shift (`Direct -> SOCKS5 -> Direct Bypass -> Active -> Block`): **PASS** (PID unchanged)
             - 40-connection burst + Win32 Private/WorkingSet/Handle/GDI/USER leak audit: **PASS**
-            - Video-first MP4 walkthrough (`virus_lbbdsa_walkthrough.mp4`) + 6 native GUI PNGs included in `LBBDSA_Evidence_v1_1_0.zip`
+            - Video-first MP4 walkthrough (`virus_lbbdsa_walkthrough.mp4`) + 6 native GUI PNGs included in `LBBDSA_Evidence_v1_2_0.zip`
             - Clean zero-orphan process-tree teardown: **PASS (`0` remaining processes)**
           files: |
-            dist/VIRUS_v1_1_0_Win64.zip
-            dist/LBBDSA_Evidence_v1_1_0.zip
+            dist/VIRUS_v1_2_0_Win64.zip
+            dist/LBBDSA_Evidence_v1_2_0.zip
             dist/SHA256SUMS.txt
+
+      - name: Publish LBBDSA CI Telemetry Summary
+        if: always()
+        shell: pwsh
+        run: |
+          "## VIRUS Windows VM CI & LBBDSA Summary" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- **Ref:** `${{ github.ref_name }}` | **Commit:** `${{ github.sha }}` | **Status:** `${{ job.status }}`" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append

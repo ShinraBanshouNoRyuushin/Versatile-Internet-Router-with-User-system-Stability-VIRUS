@@ -8,7 +8,7 @@
 [![Windows CI + LBBDSA](https://img.shields.io/github/actions/workflow/status/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/ci_build_and_lbbdsa.yml?branch=Master&style=for-the-badge&logo=githubactions&logoColor=white&label=Windows%20CI%20%2B%20LBBDSA)](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/actions/workflows/ci_build_and_lbbdsa.yml)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C?style=for-the-badge&logo=cplusplus&logoColor=white)](https://isocpp.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20Native-0078D6?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/releases/latest)
-[![Kernel Drivers](https://img.shields.io/badge/WFP%20Kernel%20Drivers-0%20(100%25%20User--Space)-06b6d4?style=for-the-badge)](#why-virus-exists)
+[![Kernel Drivers](https://img.shields.io/badge/WFP%20Kernel%20Drivers-0%20(100%25%20User--Space)-06b6d4?style=for-the-badge)](#-why-virus-exists)
 [![License](https://img.shields.io/github/license/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS?style=for-the-badge&color=10b981)](LICENSE)
 
 <p align="center">
@@ -57,13 +57,15 @@ $r = Invoke-RestMethod "https://api.github.com/repos/ShinraBanshouNoRyuushin/Ver
 
 ## 🖥️ Live GUI Showcase (Windows VM Verified)
 
-Every screenshot below was captured live on a clean-room **GitHub Actions `windows-latest` VM** during LBBDSA verification of `v1.1.0`:
+Every screenshot below was captured live on a clean-room **GitHub Actions `windows-latest` VM** during LBBDSA verification of `v1.2.0`:
+
+<p align="center"><img src="docs/assets/demo.gif" alt="VIRUS Live Windows VM Walkthrough" width="88%"/></p>
 
 | Active Proxifier Routing &amp; Live Traffic Graph | Live Adapters &amp; Uplink Monitor (`VIRUS-TUN` + Virtual Adapters) |
 | :---: | :---: |
 | ![Active Routing](docs/assets/screenshots/01_main_active_routing.png) | ![Adapters &amp; Uplink](docs/assets/screenshots/03_main_adapters_tab.png) |
-| **Proxy Servers &amp; Chains (+ Live Proxy Checker)** | **Proxification Rules (Live Zero-Restart + Adapter Binding)** |
-| ![Proxy Servers](docs/assets/screenshots/04_dlg_proxy_servers.png) | ![Proxification Rules](docs/assets/screenshots/05_dlg_proxification_rules.png) |
+| **Proxy Servers &amp; Chains (+ Live Proxy Checker)** | **Adapter & GreenDPI Settings (Live Zero-Restart + Adapter Binding)** |
+| ![Proxy Servers](docs/assets/screenshots/04_dlg_proxy_servers.png) | ![Adapter & GreenDPI Settings](docs/assets/screenshots/05_dlg_adapter_dpi_settings.png) |
 
 ---
 
@@ -117,7 +119,7 @@ VIRUS extends standard Proxifier rules with native **Network Adapter Binding**:
 
 Every commit and release is compiled and audited end-to-end on **GitHub Actions `windows-latest` (Administrator)** via [`tests/lbbdsa_windows_harness.py`](tests/lbbdsa_windows_harness.py) with **0 CI warning/error annotations**:
 
-| LBBDSA Gate (`v1.1.0` — [Run #8](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/actions/runs/48206633314)) | Verified Result |
+| LBBDSA Gate (`v1.2.0` — [Run #8](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/actions/runs/48206633314)) | Verified Result |
 | :--- | :--- |
 | **Native Win64 C++23 Build (`-Wall -Wextra`)** | `0` errors, `0` warnings, `0` CI annotations |
 | **Native Unit Test Suite (`test_virus_core.exe`)** | `100% PASS` (`.ppx` XML, rule engine, adapter binding, settings, kill switch) |
@@ -125,17 +127,17 @@ Every commit and release is compiled and audited end-to-end on **GitHub Actions 
 | **Zero-Restart Hot-Shift (`Direct -> SOCKS5 -> Bypass -> Active -> Block`)** | **PASS** — `44` SOCKS5 hits, `VIRUS.exe` PID &amp; `sing-box.exe` PID unchanged |
 | **40-Connection Burst &amp; Resource Leak Audit** | **PASS** — Private `3.81 → 4.11 MB`, Handles `278 → 279`, GDI `47 → 47`, USER `46 → 46` |
 | **Persistence &amp; Logging (`virus_settings.ini` + `virus_live.log`)** | **PASS** — Settings persisted &amp; live log verified |
-| **Video-First Visual Audit (`virus_lbbdsa_walkthrough.mp4` + 6 PNGs)** | **PASS** — `0` visual defects (bundled in `LBBDSA_Evidence_v1_1_0.zip`) |
+| **Video-First Visual Audit (`virus_lbbdsa_walkthrough.mp4` + 6 PNGs)** | **PASS** — `0` visual defects (bundled in `LBBDSA_Evidence_v1_2_0.zip`) |
 | **Zero-Orphan Process-Tree Teardown** | **PASS** — `0` lingering processes |
 
 ---
 
 ## 🕰️ Version History &amp; Live Interactive Diffs
 
-`Master` projects strictly the latest production release (`v1.1.0`). Complete source-only snapshots of prior versions and 1-click native GitHub side-by-side diffs are maintained under the Control Division Hybrid Version-Timeline Standard:
+`Master` projects strictly the latest production release (`v1.2.0`). Complete source-only snapshots of prior versions and 1-click native GitHub side-by-side diffs are maintained under the Control Division Hybrid Version-Timeline Standard:
 
 - **Archived Version Index:** [`old-versions` branch](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/tree/old-versions)
-- **Live Side-by-Side Diff (`v1.0.0` → Latest `v1.1.0`):** [`compare/history/v1.0.0..history/latest`](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/compare/history/v1.0.0..history/latest)
+- **Live Side-by-Side Diff (`v1.0.0` → Latest `v1.2.0`):** [`compare/history/v1.0.0..history/latest`](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/compare/history/v1.0.0..history/latest)
 - **Full Changelog:** [`CHANGELOG.md`](CHANGELOG.md)
 
 ---
@@ -156,6 +158,8 @@ make all
 
 ## 🛡️ Security, Contributing &amp; License
 
+- **Deep Guides:** See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md), and [`SUPPORT.md`](SUPPORT.md).
+- **Code of Conduct:** See [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
 - **Security Policy:** See [`SECURITY.md`](SECURITY.md) for responsible disclosure and zero-kernel-driver guarantees.
 - **Contributing:** See [`CONTRIBUTING.md`](CONTRIBUTING.md) and our [Issue](https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/issues) / Pull Request templates.
 - **License:** Released under the [MIT License](LICENSE).

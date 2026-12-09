@@ -1,5 +1,8 @@
 #pragma once
 #include "adapter_monitor.hpp"
+#include "app_settings.hpp"
+#include "dns_resolver.hpp"
+#include "dpi_engine.hpp"
 #include "ppx_config.hpp"
 #include "proxy_client.hpp"
 #include "rule_engine.hpp"
@@ -203,11 +206,18 @@ public:
     bool start(const ProxifierProfile& initial_profile, const std::string& exe_dir,
                uint16_t control_port = DEFAULT_CONTROL_API_PORT,
                bool initial_log_to_file = true,
-               bool initial_direct_bypass = false) {
+               bool initial_direct_bypass = false,
+               const AppSettings& initial_settings = AppSettings{}) {
         if (running_.exchange(true)) return true;
         exe_dir_ = exe_dir;
         control_port_ = control_port;
         start_tp_ = std::chrono::steady_clock::now();
+        {
+            std::lock_guard lk(settings_mu_);
+            app_settings_ = initial_settings;
+        }
+        adapter_monitor_.set_virus_adapter_name(initial_settings.effective_adapter_name());
+        doh_resolver_.configure(initial_settings.doh_enabled, initial_settings.doh_primary, initial_settings.doh_fallback);
         rule_engine_.update_profile(initial_profile);
         rule_engine_.set_direct_bypass(initial_direct_bypass);
 
@@ -218,15 +228,18 @@ public:
         });
         adapter_monitor_.set_change_callback([this]() {
             if (!running_.load(std::memory_order_acquire)) return;
+            doh_resolver_.clear_cache();
             auto prof = rule_engine_.snapshot();
-            singbox_.reload(prof, rule_engine_.is_direct_bypass(), adapter_monitor_.snapshot());
+            singbox_.reload(prof, rule_engine_.is_direct_bypass(), adapter_monitor_.snapshot(), get_app_settings());
         });
         singbox_.set_log_callback([this](int lvl, const std::string& m) {
             add_log(static_cast<LogSeverity>(lvl), lvl == 0 ? 3 : 5, m);
         });
 
         adapter_monitor_.start();
-        add_log(LogSeverity::NORMAL, 5, "VIRUS v" + std::string(VIRUS_VERSION) + " started — Zero-Kernel-Driver User-Space Router Active (Profile: " + initial_profile.profile_name + ")");
+        add_log(LogSeverity::NORMAL, 5, "VIRUS v" + std::string(VIRUS_VERSION) + " started — Zero-Kernel-Driver User-Space Router Active (Profile: " +
+                initial_profile.profile_name + ", DPI: " + (initial_settings.dpi_enabled ? "ON [SNI-Midpoint]" : "OFF") +
+                ", DoH: " + (initial_settings.doh_enabled ? "ON" : "OFF") + ")");
 
 #ifdef _WIN32
         uint16_t port = initial_profile.options.local_proxy_port;
@@ -235,10 +248,10 @@ public:
             running_.store(false);
             return false;
         }
-        add_log(LogSeverity::NORMAL, 5, "Local Mixed SOCKS5/HTTP Router listening on 127.0.0.1:" + std::to_string(port));
+        add_log(LogSeverity::NORMAL, 5, "Local Mixed SOCKS5/HTTP + GreenDPI Router listening on 127.0.0.1:" + std::to_string(port));
 
         start_control_listener(control_port_);
-        singbox_.start(initial_profile, exe_dir_, initial_direct_bypass, adapter_monitor_.snapshot());
+        singbox_.start(initial_profile, exe_dir_, initial_direct_bypass, adapter_monitor_.snapshot(), initial_settings);
 
         sampler_thread_ = std::thread([this]() { bandwidth_sampler_loop(); });
 #endif
@@ -281,8 +294,33 @@ public:
             }
         }
         if (reload_tun && running_.load(std::memory_order_acquire) && singbox_.is_running()) {
-            singbox_.reload(prof, rule_engine_.is_direct_bypass(), adapter_monitor_.snapshot());
+            singbox_.reload(prof, rule_engine_.is_direct_bypass(), adapter_monitor_.snapshot(), get_app_settings());
         }
+    }
+
+    AppSettings get_app_settings() const {
+        std::lock_guard lk(settings_mu_);
+        return app_settings_;
+    }
+
+    void apply_app_settings(const AppSettings& s, bool reload_tun = true) {
+        {
+            std::lock_guard lk(settings_mu_);
+            app_settings_ = s;
+        }
+        adapter_monitor_.set_virus_adapter_name(s.effective_adapter_name());
+        doh_resolver_.configure(s.doh_enabled, s.doh_primary, s.doh_fallback);
+        doh_resolver_.clear_cache();
+        add_log(LogSeverity::NORMAL, 5, "Adapter & DPI settings applied live (Adapter=" + s.effective_adapter_name() +
+                ", Stack=" + s.adapter_stack + ", MTU=" + std::to_string(s.adapter_mtu) +
+                ", DPI=" + (s.dpi_enabled ? "ON" : "OFF") + ", DoH=" + (s.doh_enabled ? "ON" : "OFF") + ")");
+        if (reload_tun && running_.load(std::memory_order_acquire)) {
+            singbox_.reload(rule_engine_.snapshot(), rule_engine_.is_direct_bypass(), adapter_monitor_.snapshot(), s);
+        }
+    }
+
+    uint64_t dpi_splits_count() const {
+        return dpi_splits_count_.load(std::memory_order_relaxed);
     }
 
     ProxifierProfile get_profile() const { return rule_engine_.snapshot(); }
@@ -297,7 +335,7 @@ public:
             ? "Routing Mode shifted LIVE -> DIRECT BYPASS (normal connection, zero restart)"
             : "Routing Mode shifted LIVE -> ACTIVE ROUTING (Proxifier rules engaged, zero restart)");
         if (sync_tun && running_.load(std::memory_order_acquire) && singbox_.is_running()) {
-            singbox_.reload(rule_engine_.snapshot(), bypass, adapter_monitor_.snapshot());
+            singbox_.reload(rule_engine_.snapshot(), bypass, adapter_monitor_.snapshot(), get_app_settings());
         }
     }
 
@@ -631,13 +669,33 @@ private:
         }
 
         ProxifierProfile prof = rule_engine_.snapshot();
-        auto is_up_fn = [this](const std::string& name) {
-            std::string ex; uint32_t idx = 0;
-            return adapter_monitor_.find_up_adapter(name, ex, idx);
-        };
-        RuleEvaluationResult eval = rule_engine_.evaluate(app_name, target_host, target_host, target_port, is_up_fn);
+        AppSettings cur_cfg = get_app_settings();
+        DpiConfig dpi_cfg = cur_cfg.to_dpi_config();
+        bool from_singbox_tun = (AdapterMonitor::to_lower_copy(app_name) == "sing-box.exe");
 
-        auto lc = register_connection(app_name, pid, is64, target_host, target_port, eval.rule_name, eval.action_label);
+        RuleEvaluationResult eval;
+        if (from_singbox_tun) {
+            // Arrived from VIRUS-TUN via virus-dpi outbound: apply GreenDPI + DoH directly out physical uplink
+            eval.rule_name = cur_cfg.effective_adapter_name() + " [DPI]";
+            eval.action_type = ActionType::DIRECT;
+            eval.action_label = dpi_cfg.enabled ? "Direct (GreenDPI)" : "Direct";
+        } else {
+            auto is_up_fn = [this](const std::string& name) {
+                std::string ex; uint32_t idx = 0;
+                return adapter_monitor_.find_up_adapter(name, ex, idx);
+            };
+            eval = rule_engine_.evaluate(app_name, target_host, target_host, target_port, is_up_fn);
+        }
+
+        bool apply_dpi = false;
+        if (eval.action_type == ActionType::DIRECT && dpi_cfg.enabled && !rule_engine_.is_direct_bypass()) {
+            if (from_singbox_tun || eval.bind_interface.empty() || sb_detail::is_virus_dpi_adapter_ref(eval.bind_interface, cur_cfg)) {
+                apply_dpi = true;
+            }
+        }
+
+        auto lc = register_connection(app_name, pid, is64, target_host, target_port, eval.rule_name,
+                                      (apply_dpi && eval.action_label.find("DPI") == std::string::npos) ? (eval.action_label + " [DPI]") : eval.action_label);
         std::string app_tag = app_name + (is64 ? " *64" : "") + (pid ? " (" + std::to_string(pid) + ")" : "");
         std::string target_str = target_host + ":" + std::to_string(target_port);
 
@@ -655,16 +713,21 @@ private:
         }
 
         uint32_t bind_if = adapter_monitor_.active_uplink_if_index();
-        if (!eval.bind_interface.empty()) {
+        if (!eval.bind_interface.empty() && !sb_detail::is_virus_dpi_adapter_ref(eval.bind_interface, cur_cfg)) {
             std::string ex; uint32_t custom_if = 0;
             if (adapter_monitor_.find_up_adapter(eval.bind_interface, ex, custom_if)) bind_if = custom_if;
         }
         std::string err;
-        std::string used_desc = eval.action_label;
+        std::string used_desc = (apply_dpi && eval.action_label.find("DPI") == std::string::npos) ? (eval.action_label + " [DPI]") : eval.action_label;
         UniqueSocket remote;
 
         if (eval.action_type == ActionType::DIRECT) {
-            remote = net::connect_tcp(target_host, target_port, bind_if, 8000, err);
+            std::string dial_host = target_host;
+            if (cur_cfg.doh_enabled && !EncryptedDnsResolver::is_ipv4_literal(dial_host) && !EncryptedDnsResolver::is_localhost_name(dial_host)) {
+                std::string doh_ip = doh_resolver_.resolve_ipv4(dial_host);
+                if (!doh_ip.empty()) dial_host = doh_ip;
+            }
+            remote = net::connect_tcp(dial_host, target_port, bind_if, 8000, err);
         } else if (eval.action_type == ActionType::PROXY) {
             if (const auto* px = prof.find_proxy(eval.action_id)) {
                 remote = net::connect_via_proxy(*px, target_host, target_port, bind_if, 8000, err);
@@ -704,10 +767,15 @@ private:
             const char* ok_http = "HTTP/1.1 200 Connection Established\r\n\r\n";
             if (!net::send_all(client.get(), ok_http, std::strlen(ok_http))) { finish_connection(lc, ConnStatus::FAILED, "Client disconnected"); return; }
         } else if (!http_initial_payload.empty()) {
-            if (!net::send_all(remote.get(), http_initial_payload.data(), http_initial_payload.size())) {
+            bool did_split = false;
+            bool ok_fwd = apply_dpi
+                ? DpiEngine::send_payload_with_dpi(remote.get(), reinterpret_cast<const uint8_t*>(http_initial_payload.data()), http_initial_payload.size(), dpi_cfg, did_split)
+                : net::send_all(remote.get(), http_initial_payload.data(), http_initial_payload.size());
+            if (!ok_fwd) {
                 finish_connection(lc, ConnStatus::FAILED, "Initial HTTP forward failed");
                 return;
             }
+            if (did_split) dpi_splits_count_.fetch_add(1, std::memory_order_relaxed);
             lc->rec.bytes_sent += http_initial_payload.size();
             total_sent_.fetch_add(http_initial_payload.size(), std::memory_order_relaxed);
             interval_sent_.fetch_add(http_initial_payload.size(), std::memory_order_relaxed);
@@ -724,6 +792,7 @@ private:
         add_log(LogSeverity::NORMAL, col_k, app_tag + " - " + target_str + " open through " + used_desc + " (Rule: " + eval.rule_name + ")");
 
         char buf[16384];
+        bool first_client_chunk = http_initial_payload.empty();
         while (running_.load(std::memory_order_acquire)) {
             fd_set rfds;
             FD_ZERO(&rfds);
@@ -737,7 +806,16 @@ private:
             if (FD_ISSET(client.get(), &rfds)) {
                 int n = recv(client.get(), buf, sizeof(buf), 0);
                 if (n <= 0) break;
-                if (!net::send_all(remote.get(), buf, static_cast<size_t>(n))) break;
+                bool send_ok = false;
+                if (first_client_chunk && apply_dpi) {
+                    bool did_split = false;
+                    send_ok = DpiEngine::send_payload_with_dpi(remote.get(), reinterpret_cast<const uint8_t*>(buf), static_cast<size_t>(n), dpi_cfg, did_split);
+                    if (did_split) dpi_splits_count_.fetch_add(1, std::memory_order_relaxed);
+                } else {
+                    send_ok = net::send_all(remote.get(), buf, static_cast<size_t>(n));
+                }
+                first_client_chunk = false;
+                if (!send_ok) break;
                 lc->rec.bytes_sent += static_cast<uint64_t>(n);
                 total_sent_.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);
                 interval_sent_.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);
@@ -918,6 +996,12 @@ private:
                       << "\"handles\":" << stb.handle_count << ","
                       << "\"gdi_objects\":" << stb.gdi_objects << ","
                       << "\"user_objects\":" << stb.user_objects << ","
+                      << "\"dpi_enabled\":" << (get_app_settings().dpi_enabled ? "true" : "false") << ","
+                      << "\"dpi_splits\":" << dpi_splits_count_.load(std::memory_order_relaxed) << ","
+                      << "\"doh_enabled\":" << (get_app_settings().doh_enabled ? "true" : "false") << ","
+                      << "\"adapter_name\":\"" << sb_detail::json_escape(get_app_settings().effective_adapter_name()) << "\","
+                      << "\"adapter_stack\":\"" << sb_detail::json_escape(get_app_settings().adapter_stack) << "\","
+                      << "\"adapter_mtu\":" << get_app_settings().adapter_mtu << ","
                       << "\"zero_wfp_kernel_driver\":true"
                       << "}";
         } else if (req.rfind("POST /api/profile", 0) == 0) {
@@ -954,6 +1038,10 @@ private:
     RuleEngine rule_engine_;
     AdapterMonitor adapter_monitor_;
     SingBoxBridge singbox_;
+    mutable std::mutex settings_mu_;
+    AppSettings app_settings_;
+    EncryptedDnsResolver doh_resolver_;
+    std::atomic<uint64_t> dpi_splits_count_{0};
     std::string exe_dir_;
     uint16_t control_port_ = DEFAULT_CONTROL_API_PORT;
     std::chrono::steady_clock::time_point start_tp_;

@@ -1,9 +1,0 @@
-*.exe
-*.dll
-*.o
-*.log
-singbox_runtime.json
-Default.ppx
-dist/
-lbbdsa_evidence/
-__pycache__/

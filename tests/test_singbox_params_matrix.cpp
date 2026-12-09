@@ -50,7 +50,7 @@ static std::string sample_test_value(const SingboxParamMeta& m) {
     if (k == "tun.http_proxy_bypass_domain") return "localhost, example.local";
     if (k == "tun.http_proxy_match_domain") return "example.com";
     if (k == "tun.sniff") return "false";
-    if (k == "tun.sniff_override_destination") return "true";
+    if (k == "tun.sniff_protocols") return "http, tls, quic, dns";
     if (k == "tun.sniff_timeout") return "500ms";
 
     if (k == "dns.enabled") return "false";

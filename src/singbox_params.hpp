@@ -360,12 +360,12 @@ inline const std::vector<SingboxParamMeta>& all_singbox_params() {
             "All platforms (emitted as modern sing-box 1.11+ sniff rule action)."
         },
         {
-            "tun.sniff_override_destination", 1, "Sniff Override Dest", "route.rules[0].override_destination", SbCtrlType::BOOL, "", "false",
-            "Replaces the target IP address with the sniffed TLS SNI / HTTP Host domain before dialing out.",
-            "Allows upstream proxies or GreenDPI to re-resolve the domain cleanly via Encrypted DoH.",
-            "Optional; turn ON if your ISP poisons local DNS responses before apps connect.",
-            "false (or true to override IP with SNI)",
-            "All platforms."
+            "tun.sniff_protocols", 1, "Sniff Protocols (sniffer)", "route.rules[0].sniffer", SbCtrlType::TEXT, "", "",
+            "Comma-separated list of protocol sniffers enabled on the route sniff action (empty = all sniffers enabled).",
+            "Restricts protocol inspection to specific protocols (http, tls, quic, dns, bittorrent, dtls, ssh, rdp) to reduce CPU or skip unwanted sniffers.",
+            "Leave empty to sniff all protocols, or set 'http, tls, quic, dns' for minimal-overhead web/DNS sniffing.",
+            "http, tls, quic, dns",
+            "All platforms (sing-box v1.14+ route sniff action)."
         },
         {
             "tun.sniff_timeout", 1, "Sniff Timeout", "route.rules[0].timeout", SbCtrlType::TEXT, "", "300ms",

@@ -564,8 +564,9 @@ inline std::string generate_singbox_config_json(const ProxifierProfile& prof,
     if (sniff_on) {
         sep();
         os << "      { \"action\": \"sniff\"";
-        if (settings.get_sb_bool("tun.sniff_override_destination")) {
-            os << ", \"override_destination\": true";
+        auto sniffers = sb_detail::split_csv(settings.get_sb("tun.sniff_protocols"));
+        if (!sniffers.empty()) {
+            os << ", \"sniffer\": " << sb_detail::json_str_array(sniffers);
         }
         std::string sto = settings.get_sb("tun.sniff_timeout");
         if (!sto.empty() && sto != "300ms") {

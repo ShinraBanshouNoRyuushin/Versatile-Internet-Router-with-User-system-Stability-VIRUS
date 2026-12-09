@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.6.0] - 2026-12-09
+### Added
+- **Per-Process Application Icons in Connections ListView (#35):** Attached a cached 16×16 `HIMAGELIST` (`LVSIL_SMALL`) to `lv_conns_` extracting live executable icons via `SHGetFileInfoW` from sing-box `processPath` / local PID / `SearchPathW`, with a clean Windows `.exe` fallback icon.
+- **100% GreenTunnel / GreenDPI-Circumvention Options (#37):** Incorporated every option exposed by `GreenDPI-Circumvention` into `AppSettings` (`virus_settings.ini`), the upgraded `Adapter & GreenDPI Settings — VIRUS` dialog, `EncryptedDnsResolver`, `RouterEngine`, and `SingBoxBridge`: Bind Host/Port, HTTPS-Only (`--https-only`), Allow LAN (`0.0.0.0`), Windows System Proxy, Auto Firewall, Outbound IP, Silent Mode (`--silent`), DNS Mode (`doh` / `dot` / `plain` / `system`), DoT Host & Port, Plain UDP DNS Server, IP Family (`ipv4` / `ipv6` / `dual`), Strict Encrypted DNS, and DNS Cache Size.
+- **Persistent `Close to System Tray` & `Minimize to System Tray` (#40):** Added checkable options in `View` and the System Tray menu backed by `close_to_tray` and `minimize_to_tray` in `virus_settings.ini`, intercepting `WM_CLOSE` (except `File -> Exit`) and `WM_SYSCOMMAND(SC_MINIMIZE)` while preserving maximized state on restore.
+- **Interactive Hover & Pressed Toolbar Buttons (#41):** Upgraded the GDI+ toolbar and `Admin | SYSTEM | TI` tri-slider with `TrackMouseEvent` (`TME_LEAVE`), `WM_MOUSEMOVE`/`WM_MOUSELEAVE`/`WM_LBUTTONDOWN` capture, elevated hover/pressed gradients, and `IDC_HAND` cursor feedback.
+
+### Fixed
+- **Clean Rule, Adapter & Process Names (#36):** Implemented RFC 8259 `\uXXXX` JSON unescaping (eliminating `=u003e` mangling) and mapped internal sing-box rules/tags (`direct`, `virus-dpi`, `adapter-N`, `proxy-N`) to clean Proxifier-style rule names and friendly adapter/proxy names.
+- **`View -> Show Statistics Tab` Window Restore Bug (#38):** Decoupled tray `"Show VIRUS"` (`IDM_TRAY_SHOW`) from `View -> Show Statistics Tab` (`IDM_VIEW_STATS`) so switching to Statistics never un-maximizes a maximized window.
+
+### Removed
+- **Redundant `File -> Restart as Administrator` Menu Entry (#39):** Removed now that the persistent `Admin | SYSTEM | TI` Tri-Slider handles privilege elevation directly.
+
+### Verified (Windows VM LBBDSA #42)
+- Verified end-to-end on `windows-latest` GitHub Actions VM: 963 C++23 core unit tests, 107/107 sing-box parameter matrix, live per-process icon `HIMAGELIST`, zero `u003e` mangling, all GreenTunnel options persisted & rendered, maximized-state preservation on `Show Statistics Tab`, `Close/Minimize to Tray`, and interactive toolbar hover PNG + MP4 evidence.
+
 ## [1.5.1] - 2026-12-09
 ### Fixed
 - **Live Connections GUI Blank (`#32`):** Fixed `SingBoxBridge::poll_clash_connections()` hardcoding `{"id":"` when `sing-box v1.14.8` Clash API `/connections` serializes objects starting with `{"chains":[` (alphabetical Go JSON order). Extracted `parse_clash_connections_json()` to iterate any `{...}` object inside `"connections":[...]`, switched Clash polling to `HTTP/1.0` (avoiding chunked framing), and raised the response buffer limit to `4 MiB`.

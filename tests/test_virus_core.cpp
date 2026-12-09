@@ -398,6 +398,77 @@ int main() {
         std::filesystem::remove_all(mig150_dir, ec);
     }
 
-    std::cout << "[PASS] All " << g_pass << " VIRUS v1.5.1 C++23 core unit tests passed!\n";
+    // 14. v1.6.0 Regression Suite (#35, #36, #37, #40): Icons/ProcessPath, RFC 8259 \uXXXX, Rule/Adapter Display, GreenTunnel & Tray INI
+    {
+        // #36: RFC 8259 \u003e JSON unescape (no more "=u003e")
+        const std::string esc_json =
+            R"JSON({"connections":[{"chains":["direct"],"download":32,"id":"c-esc-1","metadata":{"destinationIP":"74.125.250.129","destinationPort":"19302","host":"stun.l.google.com","network":"udp","processPath":"C:\\Categorized Software\\qBittorrent\\qbittorrent.exe","type":"tun/virus-tun"},"rule":"network=udp =\u003e route(direct)","rulePayload":"","upload":40},{"chains":["virus-dpi"],"download":128,"id":"c-esc-2","metadata":{"destinationIP":"104.16.132.229","destinationPort":"443","host":"nyaa.si","network":"tcp","processPath":"C:\\Program Files\\Brave\\brave.exe","type":"tun/virus-tun"},"rule":"ip_is_private=true =\u003e route(direct)","rulePayload":"","upload":64}],"downloadTotal":160,"uploadTotal":104})JSON";
+        std::vector<ClashConnSnapshot> snap;
+        uint64_t up = 0, dn = 0;
+        CHECK(SingBoxBridge::parse_clash_connections_json(esc_json, snap, up, dn), "parse_clash_connections_json decodes \\u003e (#36)");
+        CHECK(snap.size() == 2, "Parsed 2 connections with \\u003e escapes (#36)");
+        if (snap.size() == 2) {
+            CHECK(snap[0].rule_name.find("u003e") == std::string::npos, "Zero raw u003e in parsed rule_name (#36)");
+            CHECK(snap[0].rule_name.find("=>") != std::string::npos, "\\u003e decoded to '>' in rule_name (#36)");
+            CHECK(snap[0].process_path == R"(C:\Categorized Software\qBittorrent\qbittorrent.exe)", "Full process_path preserved for icon extraction (#35)");
+            CHECK(snap[0].app_name == "qbittorrent.exe", "Clean basename extracted (#36)");
+        }
+
+        // #36: Clean Proxifier-style rule & adapter display
+        ProxifierProfile prof;
+        ProxificationRule r1; r1.enabled = true; r1.name = "Torrent DPI"; r1.applications = "qbittorrent.exe"; r1.action_type = ActionType::DIRECT; r1.bind_interface = "VIRUS-TUN";
+        prof.rules.push_back(r1);
+        ProxyServer ps1; ps1.id = 100; ps1.type = ProxyType::SOCKS5; ps1.address = "10.0.0.5"; ps1.port = 1080; ps1.label = "Tokyo SOCKS5";
+        prof.proxies.push_back(ps1);
+        AppSettings s160;
+        s160.adapter_name = "VIRUS-TUN";
+        std::map<std::string, std::string> ad_tags{{"adapter-0", "Phone USB Tethering"}};
+
+        CHECK(format_clash_rule_display("network=udp => route(direct)", "qbittorrent.exe", prof) == "UDP Direct", "UDP rule mapped cleanly (#36)");
+        CHECK(format_clash_rule_display("ip_is_private=true => route(direct)", "qbittorrent.exe", prof) == "Local / Private Network", "Private IP rule mapped cleanly (#36)");
+        CHECK(format_clash_rule_display("process_name=qbittorrent.exe => route(virus-dpi)", "qbittorrent.exe", prof) == "Torrent DPI", "Process rule mapped to profile rule name (#36)");
+        CHECK(format_clash_outbound_display("direct", prof, s160, "Wi-Fi Adapter", ad_tags) == "Direct (Wi-Fi Adapter)", "direct outbound shows friendly uplink (#36)");
+        CHECK(format_clash_outbound_display("virus-dpi", prof, s160, "Wi-Fi Adapter", ad_tags) == "VIRUS-TUN (GreenDPI)", "virus-dpi outbound shows friendly adapter (#36)");
+        CHECK(format_clash_outbound_display("adapter-0", prof, s160, "Wi-Fi Adapter", ad_tags) == "Direct (Phone USB Tethering)", "adapter-0 shows friendly adapter name (#36)");
+        CHECK(format_clash_outbound_display("proxy-100", prof, s160, "Wi-Fi Adapter", ad_tags) == "Proxy SOCKS5 10.0.0.5:1080", "proxy-100 shows friendly proxy label (#36)");
+
+        // #37 & #40: Full GreenTunnel options & Close/Minimize to Tray INI persistence
+        std::string tmp160 = (std::filesystem::temp_directory_path() / "virus_v160_settings_test").string();
+        std::filesystem::create_directories(tmp160, ec);
+        AppSettings w160;
+        w160.close_to_tray = true;
+        w160.minimize_to_tray = true;
+        w160.gt_bind_host = "0.0.0.0";
+        w160.gt_proxy_port = 18080;
+        w160.gt_https_only = true;
+        w160.gt_system_proxy = true;
+        w160.gt_allow_lan = true;
+        w160.gt_auto_firewall = false;
+        w160.gt_outbound_ip = "192.168.18.39";
+        w160.gt_silent_mode = true;
+        w160.gt_dns_mode = "dot";
+        w160.gt_dot_host = "dns.google";
+        w160.gt_dot_port = 853;
+        w160.gt_plain_dns = "9.9.9.9";
+        w160.gt_ip_family = "dual";
+        w160.gt_strict_encrypted_dns = true;
+        w160.gt_dns_cache_size = 4096;
+        CHECK(save_app_settings(tmp160, w160), "save_app_settings v1.6.0 succeeded (#37, #40)");
+
+        AppSettings r160;
+        CHECK(load_app_settings(tmp160, r160), "load_app_settings v1.6.0 succeeded (#37, #40)");
+        CHECK(r160.close_to_tray && r160.minimize_to_tray, "Close/Minimize to Tray persisted (#40)");
+        CHECK(r160.gt_bind_host == "0.0.0.0" && r160.gt_proxy_port == 18080, "GreenTunnel host/port persisted (#37)");
+        CHECK(r160.gt_https_only && r160.gt_system_proxy && r160.gt_allow_lan && !r160.gt_auto_firewall && r160.gt_silent_mode,
+              "GreenTunnel boolean flags persisted (#37)");
+        CHECK(r160.gt_outbound_ip == "192.168.18.39", "GreenTunnel outbound_ip persisted (#37)");
+        CHECK(r160.gt_dns_mode == "dot" && r160.gt_dot_host == "dns.google" && r160.gt_dot_port == 853 &&
+              r160.gt_plain_dns == "9.9.9.9" && r160.gt_ip_family == "dual" &&
+              r160.gt_strict_encrypted_dns && r160.gt_dns_cache_size == 4096,
+              "GreenTunnel DNS mode/DoT/plain/family/strict/cache persisted (#37)");
+        std::filesystem::remove_all(tmp160, ec);
+    }
+
+    std::cout << "[PASS] All " << g_pass << " VIRUS v1.6.0 C++23 core unit tests passed!\n";
     return 0;
 }

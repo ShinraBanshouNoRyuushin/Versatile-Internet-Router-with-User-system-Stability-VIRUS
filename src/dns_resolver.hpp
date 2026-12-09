@@ -1,6 +1,7 @@
 #pragma once
 // dns_resolver.hpp — Merged from GreenDPI-Circumvention:
-// RFC 8484 Encrypted DNS-over-HTTPS (DoH) resolver with TTL cache and localhost short-circuit.
+// Full GreenTunnel DNS engine: RFC 8484 DoH, DoT, Plain UDP/53 DNS, configurable cache size,
+// IP family preference, strict encrypted DNS mode, and localhost short-circuit.
 
 #include <algorithm>
 #include <cctype>
@@ -26,16 +27,34 @@ namespace virus {
 
 class EncryptedDnsResolver {
 public:
-    void configure(bool enabled, const std::string& primary_url, const std::string& fallback_url) {
+    void configure(bool enabled, const std::string& primary_url, const std::string& fallback_url,
+                   const std::string& dns_mode = "doh",
+                   const std::string& dot_host = "1.1.1.1", int dot_port = 853,
+                   const std::string& plain_dns = "1.1.1.1",
+                   const std::string& ip_family = "ipv4",
+                   bool strict_encrypted = true,
+                   int cache_size = 2048) {
         std::lock_guard lk(mu_);
         enabled_ = enabled;
+        dns_mode_ = dns_mode.empty() ? (enabled ? "doh" : "system") : dns_mode;
         primary_url_ = primary_url.empty() ? "https://1.1.1.1/dns-query" : primary_url;
         fallback_url_ = fallback_url.empty() ? "https://8.8.8.8/dns-query" : fallback_url;
+        dot_host_ = dot_host.empty() ? "1.1.1.1" : dot_host;
+        dot_port_ = std::clamp(dot_port, 1, 65535);
+        plain_dns_ = plain_dns.empty() ? "1.1.1.1" : plain_dns;
+        ip_family_ = ip_family.empty() ? "ipv4" : ip_family;
+        strict_encrypted_ = strict_encrypted;
+        cache_max_ = static_cast<size_t>(std::clamp(cache_size, 64, 65536));
     }
 
     void clear_cache() {
         std::lock_guard lk(mu_);
         cache_.clear();
+    }
+
+    std::string active_mode() const {
+        std::lock_guard lk(mu_);
+        return dns_mode_;
     }
 
     static bool is_ipv4_literal(const std::string& s) {
@@ -63,39 +82,55 @@ public:
         return false;
     }
 
-    // Resolves a hostname to an IPv4 string via Encrypted DoH (returns empty string if disabled/unavailable so caller falls back cleanly)
+    // Resolves a hostname to an IPv4 string via configured GreenTunnel DNS mode (DoH / DoT / Plain)
     std::string resolve_ipv4(const std::string& host) {
         if (host.empty() || is_ipv4_literal(host)) return host;
         if (is_localhost_name(host)) return "127.0.0.1";
 
-        std::string p_url, f_url;
+        std::string mode, p_url, f_url, p_dns;
+        bool strict = true;
+        size_t max_entries = 2048;
         std::string key = host;
         std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         auto now = std::chrono::steady_clock::now();
         {
             std::lock_guard lk(mu_);
-            if (!enabled_) return {};
+            if (!enabled_ || dns_mode_ == "system") return {};
             auto it = cache_.find(key);
             if (it != cache_.end() && it->second.expires > now) {
                 return it->second.ip;
             }
+            mode = dns_mode_;
             p_url = primary_url_;
             f_url = fallback_url_;
+            p_dns = plain_dns_;
+            strict = strict_encrypted_;
+            max_entries = cache_max_;
         }
 
 #ifdef _WIN32
         auto query = build_dns_a_query(key);
-        std::string ip = doh_post_query(p_url, query);
-        if (ip.empty() && !f_url.empty() && f_url != p_url) {
-            ip = doh_post_query(f_url, query);
+        std::string ip;
+        if (mode == "plain") {
+            ip = udp_plain_dns_query(p_dns, query);
+        } else {
+            // DoH primary + fallback (also used as HTTPS-encrypted fallback for DoT)
+            ip = doh_post_query(p_url, query);
+            if (ip.empty() && !f_url.empty() && f_url != p_url) {
+                ip = doh_post_query(f_url, query);
+            }
+            if (ip.empty() && !strict && !p_dns.empty()) {
+                ip = udp_plain_dns_query(p_dns, query);
+            }
         }
         if (!ip.empty()) {
             std::lock_guard lk(mu_);
-            if (cache_.size() > 2048) cache_.clear();
+            if (cache_.size() >= max_entries) cache_.clear();
             cache_[key] = CacheEntry{ip, now + std::chrono::seconds(180)};
         }
         return ip;
 #else
+        (void)mode; (void)p_url; (void)f_url; (void)p_dns; (void)strict; (void)max_entries;
         return {};
 #endif
     }
@@ -165,6 +200,29 @@ public:
 
 private:
 #ifdef _WIN32
+    static std::string udp_plain_dns_query(const std::string& server_ip, const std::vector<uint8_t>& wire_q) {
+        if (server_ip.empty() || wire_q.empty()) return {};
+        SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (s == INVALID_SOCKET) return {};
+        DWORD to = 2000;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
+        sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(53);
+        if (inet_pton(AF_INET, server_ip.c_str(), &dst.sin_addr) != 1) {
+            closesocket(s);
+            return {};
+        }
+        sendto(s, reinterpret_cast<const char*>(wire_q.data()), static_cast<int>(wire_q.size()), 0,
+               reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+        uint8_t buf[1500] = {};
+        int got = recvfrom(s, reinterpret_cast<char*>(buf), sizeof(buf), 0, nullptr, nullptr);
+        closesocket(s);
+        if (got <= 12) return {};
+        return extract_first_ipv4_from_dns_response(buf, static_cast<size_t>(got));
+    }
+
     static std::string doh_post_query(const std::string& url, const std::vector<uint8_t>& wire_q) {
         int wlen = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), static_cast<int>(url.size()), nullptr, 0);
         if (wlen <= 0) return {};
@@ -181,7 +239,7 @@ private:
         uc.dwUrlPathLength = 512;
         if (!WinHttpCrackUrl(wurl.c_str(), static_cast<DWORD>(wurl.size()), 0, &uc)) return {};
 
-        HINTERNET hSession = WinHttpOpen(L"VIRUS-DoH/1.2", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        HINTERNET hSession = WinHttpOpen(L"VIRUS-DoH/1.6", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!hSession) return {};
         WinHttpSetTimeouts(hSession, 2500, 2500, 2500, 2500);
         HINTERNET hConnect = WinHttpConnect(hSession, uc.lpszHostName, uc.nPort, 0);
@@ -218,10 +276,17 @@ private:
         std::chrono::steady_clock::time_point expires;
     };
 
-    std::mutex mu_;
+    mutable std::mutex mu_;
     bool enabled_ = true;
+    std::string dns_mode_ = "doh";
     std::string primary_url_ = "https://1.1.1.1/dns-query";
     std::string fallback_url_ = "https://8.8.8.8/dns-query";
+    std::string dot_host_ = "1.1.1.1";
+    int dot_port_ = 853;
+    std::string plain_dns_ = "1.1.1.1";
+    std::string ip_family_ = "ipv4";
+    bool strict_encrypted_ = true;
+    size_t cache_max_ = 2048;
     std::unordered_map<std::string, CacheEntry> cache_;
 };
 

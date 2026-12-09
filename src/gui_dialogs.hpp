@@ -779,7 +779,7 @@ inline bool show_name_resolution_dialog(HWND parent, ProxifierProfile& prof) {
 }
 
 
-// ---------- Adapter & GreenDPI Settings Dialog (v1.2.0) ----------
+// ---------- Adapter & Full GreenTunnel / GreenDPI Settings Dialog (v1.6.0, #37) ----------
 inline bool show_adapter_dpi_settings_dialog(HWND parent, AppSettings& settings) {
     struct State {
         AppSettings working;
@@ -787,20 +787,27 @@ inline bool show_adapter_dpi_settings_dialog(HWND parent, AppSettings& settings)
         bool done = false;
         HFONT font = nullptr;
         HFONT font_b = nullptr;
-        HWND chk_tun_en, ed_name, ed_ipv4, ed_ipv6, ed_mtu, cb_stack;
+        // Group 1: Virtual Network Adapter
+        HWND chk_tun_en, chk_auto_fw, ed_name, ed_ipv4, ed_ipv6, ed_out_ip, ed_mtu, cb_stack;
         HWND chk_auto_route, chk_strict_route, chk_sniff, ed_excl;
-        HWND chk_dpi_en, chk_sni_mid, chk_tls_rec, ed_frag_sz, ed_frag_delay;
-        HWND chk_doh_en, ed_doh_pri, ed_doh_fb;
+        // Group 2: ALL GreenTunnel / GreenDPI-Circumvention Options
+        HWND chk_dpi_en, chk_sni_mid, chk_tls_rec, chk_https_only;
+        HWND chk_allow_lan, chk_sys_proxy, chk_silent;
+        HWND ed_frag_sz, ed_frag_delay, ed_gt_host, ed_gt_port;
+        HWND cb_dns_mode, cb_ip_fam, chk_doh_en, chk_strict_dns;
+        HWND ed_doh_pri, ed_doh_fb, ed_dot_host, ed_dot_port, ed_dns_cache, ed_plain_dns;
 
         void load_to_controls() {
             SendMessageW(chk_tun_en, BM_SETCHECK, working.adapter_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chk_auto_fw, BM_SETCHECK, working.gt_auto_firewall ? BST_CHECKED : BST_UNCHECKED, 0);
             SetWindowTextW(ed_name, utf8_to_wide(working.effective_adapter_name()).c_str());
             SetWindowTextW(ed_ipv4, utf8_to_wide(working.adapter_ipv4).c_str());
             SetWindowTextW(ed_ipv6, utf8_to_wide(working.adapter_ipv6).c_str());
+            SetWindowTextW(ed_out_ip, utf8_to_wide(working.gt_outbound_ip).c_str());
             SetWindowTextW(ed_mtu, std::to_wstring(working.adapter_mtu).c_str());
-            int stack_idx = 0;
-            if (working.adapter_stack == "system") stack_idx = 1;
-            else if (working.adapter_stack == "gvisor") stack_idx = 2;
+            int stack_idx = 0; // 0=gvisor (Default), 1=mixed, 2=system
+            if (working.adapter_stack == "mixed") stack_idx = 1;
+            else if (working.adapter_stack == "system") stack_idx = 2;
             SendMessageW(cb_stack, CB_SETCURSEL, stack_idx, 0);
             SendMessageW(chk_auto_route, BM_SETCHECK, working.adapter_auto_route ? BST_CHECKED : BST_UNCHECKED, 0);
             SendMessageW(chk_strict_route, BM_SETCHECK, working.adapter_strict_route ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -810,12 +817,34 @@ inline bool show_adapter_dpi_settings_dialog(HWND parent, AppSettings& settings)
             SendMessageW(chk_dpi_en, BM_SETCHECK, working.dpi_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
             SendMessageW(chk_sni_mid, BM_SETCHECK, working.dpi_sni_midpoint ? BST_CHECKED : BST_UNCHECKED, 0);
             SendMessageW(chk_tls_rec, BM_SETCHECK, working.dpi_tls_records ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chk_https_only, BM_SETCHECK, working.gt_https_only ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chk_allow_lan, BM_SETCHECK, working.gt_allow_lan ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chk_sys_proxy, BM_SETCHECK, working.gt_system_proxy ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chk_silent, BM_SETCHECK, working.gt_silent_mode ? BST_CHECKED : BST_UNCHECKED, 0);
             SetWindowTextW(ed_frag_sz, std::to_wstring(working.dpi_fragment_size).c_str());
             SetWindowTextW(ed_frag_delay, std::to_wstring(working.dpi_fragment_delay_ms).c_str());
+            SetWindowTextW(ed_gt_host, utf8_to_wide(working.gt_bind_host).c_str());
+            SetWindowTextW(ed_gt_port, std::to_wstring(working.gt_proxy_port).c_str());
+
+            int dm_idx = 0; // 0=doh, 1=dot, 2=plain, 3=system
+            if (working.gt_dns_mode == "dot") dm_idx = 1;
+            else if (working.gt_dns_mode == "plain") dm_idx = 2;
+            else if (working.gt_dns_mode == "system") dm_idx = 3;
+            SendMessageW(cb_dns_mode, CB_SETCURSEL, dm_idx, 0);
+
+            int fam_idx = 0; // 0=ipv4, 1=ipv6, 2=dual
+            if (working.gt_ip_family == "ipv6") fam_idx = 1;
+            else if (working.gt_ip_family == "dual") fam_idx = 2;
+            SendMessageW(cb_ip_fam, CB_SETCURSEL, fam_idx, 0);
 
             SendMessageW(chk_doh_en, BM_SETCHECK, working.doh_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+            SendMessageW(chk_strict_dns, BM_SETCHECK, working.gt_strict_encrypted_dns ? BST_CHECKED : BST_UNCHECKED, 0);
             SetWindowTextW(ed_doh_pri, utf8_to_wide(working.doh_primary).c_str());
             SetWindowTextW(ed_doh_fb, utf8_to_wide(working.doh_fallback).c_str());
+            SetWindowTextW(ed_dot_host, utf8_to_wide(working.gt_dot_host).c_str());
+            SetWindowTextW(ed_dot_port, std::to_wstring(working.gt_dot_port).c_str());
+            SetWindowTextW(ed_dns_cache, std::to_wstring(working.gt_dns_cache_size).c_str());
+            SetWindowTextW(ed_plain_dns, utf8_to_wide(working.gt_plain_dns).c_str());
         }
     } st{settings};
 
@@ -849,25 +878,42 @@ inline bool show_adapter_dpi_settings_dialog(HWND parent, AppSettings& settings)
                     s->working.dpi_sni_midpoint = def.dpi_sni_midpoint;
                     s->working.dpi_tls_records = def.dpi_tls_records;
                     s->working.dpi_fragment_delay_ms = def.dpi_fragment_delay_ms;
+                    s->working.gt_bind_host = def.gt_bind_host;
+                    s->working.gt_proxy_port = def.gt_proxy_port;
+                    s->working.gt_https_only = def.gt_https_only;
+                    s->working.gt_system_proxy = def.gt_system_proxy;
+                    s->working.gt_allow_lan = def.gt_allow_lan;
+                    s->working.gt_auto_firewall = def.gt_auto_firewall;
+                    s->working.gt_outbound_ip = def.gt_outbound_ip;
+                    s->working.gt_silent_mode = def.gt_silent_mode;
+                    s->working.gt_dns_mode = def.gt_dns_mode;
                     s->working.doh_enabled = def.doh_enabled;
                     s->working.doh_primary = def.doh_primary;
                     s->working.doh_fallback = def.doh_fallback;
+                    s->working.gt_dot_host = def.gt_dot_host;
+                    s->working.gt_dot_port = def.gt_dot_port;
+                    s->working.gt_plain_dns = def.gt_plain_dns;
+                    s->working.gt_ip_family = def.gt_ip_family;
+                    s->working.gt_strict_encrypted_dns = def.gt_strict_encrypted_dns;
+                    s->working.gt_dns_cache_size = def.gt_dns_cache_size;
                     s->load_to_controls();
                     return 0;
                 }
                 if (id == IDOK) {
                     s->working.adapter_enabled = (SendMessageW(s->chk_tun_en, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    s->working.gt_auto_firewall = (SendMessageW(s->chk_auto_fw, BM_GETCHECK, 0, 0) == BST_CHECKED);
                     s->working.adapter_name = detail::trim_copy(get_window_text_utf8(s->ed_name));
                     if (s->working.adapter_name.empty()) s->working.adapter_name = "VIRUS-TUN";
                     s->working.adapter_ipv4 = detail::trim_copy(get_window_text_utf8(s->ed_ipv4));
                     if (s->working.adapter_ipv4.empty()) s->working.adapter_ipv4 = "172.19.0.1/30";
                     s->working.adapter_ipv6 = detail::trim_copy(get_window_text_utf8(s->ed_ipv6));
+                    s->working.gt_outbound_ip = detail::trim_copy(get_window_text_utf8(s->ed_out_ip));
                     try {
                         int mtu = std::stoi(detail::trim_copy(get_window_text_utf8(s->ed_mtu)));
                         s->working.adapter_mtu = std::clamp(mtu, 1280, 9000);
-                    } catch (...) { s->working.adapter_mtu = 1500; }
+                    } catch (...) { s->working.adapter_mtu = 1420; }
                     int sidx = static_cast<int>(SendMessageW(s->cb_stack, CB_GETCURSEL, 0, 0));
-                    s->working.adapter_stack = (sidx == 1) ? "system" : (sidx == 2 ? "gvisor" : "mixed");
+                    s->working.adapter_stack = (sidx == 1) ? "mixed" : (sidx == 2 ? "system" : "gvisor");
                     s->working.adapter_auto_route = (SendMessageW(s->chk_auto_route, BM_GETCHECK, 0, 0) == BST_CHECKED);
                     s->working.adapter_strict_route = (SendMessageW(s->chk_strict_route, BM_GETCHECK, 0, 0) == BST_CHECKED);
                     s->working.adapter_sniff = (SendMessageW(s->chk_sniff, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -876,20 +922,48 @@ inline bool show_adapter_dpi_settings_dialog(HWND parent, AppSettings& settings)
                     s->working.dpi_enabled = (SendMessageW(s->chk_dpi_en, BM_GETCHECK, 0, 0) == BST_CHECKED);
                     s->working.dpi_sni_midpoint = (SendMessageW(s->chk_sni_mid, BM_GETCHECK, 0, 0) == BST_CHECKED);
                     s->working.dpi_tls_records = (SendMessageW(s->chk_tls_rec, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    s->working.gt_https_only = (SendMessageW(s->chk_https_only, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    s->working.gt_allow_lan = (SendMessageW(s->chk_allow_lan, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    s->working.gt_system_proxy = (SendMessageW(s->chk_sys_proxy, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    s->working.gt_silent_mode = (SendMessageW(s->chk_silent, BM_GETCHECK, 0, 0) == BST_CHECKED);
                     try {
                         int fsz = std::stoi(detail::trim_copy(get_window_text_utf8(s->ed_frag_sz)));
-                        s->working.dpi_fragment_size = std::clamp(fsz, 1, 1400);
+                        s->working.dpi_fragment_size = std::clamp(fsz, 2, 1400);
                     } catch (...) { s->working.dpi_fragment_size = 40; }
                     try {
                         int fdl = std::stoi(detail::trim_copy(get_window_text_utf8(s->ed_frag_delay)));
                         s->working.dpi_fragment_delay_ms = std::clamp(fdl, 0, 500);
                     } catch (...) { s->working.dpi_fragment_delay_ms = 0; }
+                    s->working.gt_bind_host = detail::trim_copy(get_window_text_utf8(s->ed_gt_host));
+                    if (s->working.gt_bind_host.empty()) s->working.gt_bind_host = "127.0.0.1";
+                    try {
+                        int gp = std::stoi(detail::trim_copy(get_window_text_utf8(s->ed_gt_port)));
+                        s->working.gt_proxy_port = std::clamp(gp, 1024, 65535);
+                    } catch (...) { s->working.gt_proxy_port = DEFAULT_LOCAL_PROXY_PORT; }
+
+                    int dm_idx = static_cast<int>(SendMessageW(s->cb_dns_mode, CB_GETCURSEL, 0, 0));
+                    s->working.gt_dns_mode = (dm_idx == 1) ? "dot" : (dm_idx == 2 ? "plain" : (dm_idx == 3 ? "system" : "doh"));
+                    int fam_idx = static_cast<int>(SendMessageW(s->cb_ip_fam, CB_GETCURSEL, 0, 0));
+                    s->working.gt_ip_family = (fam_idx == 1) ? "ipv6" : (fam_idx == 2 ? "dual" : "ipv4");
 
                     s->working.doh_enabled = (SendMessageW(s->chk_doh_en, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    s->working.gt_strict_encrypted_dns = (SendMessageW(s->chk_strict_dns, BM_GETCHECK, 0, 0) == BST_CHECKED);
                     s->working.doh_primary = detail::trim_copy(get_window_text_utf8(s->ed_doh_pri));
                     if (s->working.doh_primary.empty()) s->working.doh_primary = "https://1.1.1.1/dns-query";
                     s->working.doh_fallback = detail::trim_copy(get_window_text_utf8(s->ed_doh_fb));
                     if (s->working.doh_fallback.empty()) s->working.doh_fallback = "https://8.8.8.8/dns-query";
+                    s->working.gt_dot_host = detail::trim_copy(get_window_text_utf8(s->ed_dot_host));
+                    if (s->working.gt_dot_host.empty()) s->working.gt_dot_host = "1.1.1.1";
+                    try {
+                        int dp = std::stoi(detail::trim_copy(get_window_text_utf8(s->ed_dot_port)));
+                        s->working.gt_dot_port = std::clamp(dp, 1, 65535);
+                    } catch (...) { s->working.gt_dot_port = 853; }
+                    try {
+                        int cs = std::stoi(detail::trim_copy(get_window_text_utf8(s->ed_dns_cache)));
+                        s->working.gt_dns_cache_size = std::clamp(cs, 64, 65536);
+                    } catch (...) { s->working.gt_dns_cache_size = 2048; }
+                    s->working.gt_plain_dns = detail::trim_copy(get_window_text_utf8(s->ed_plain_dns));
+                    if (s->working.gt_plain_dns.empty()) s->working.gt_plain_dns = "1.1.1.1";
 
                     s->ok = true;
                     s->done = true;
@@ -910,9 +984,9 @@ inline bool show_adapter_dpi_settings_dialog(HWND parent, AppSettings& settings)
 
     RECT pr{};
     GetWindowRect(parent, &pr);
-    int W = 568, H = 534;
-    int X = pr.left + ((pr.right - pr.left) - W) / 2;
-    int Y = pr.top + ((pr.bottom - pr.top) - H) / 2;
+    int W = 700, H = 664;
+    int X = std::max(10, static_cast<int>(pr.left + ((pr.right - pr.left) - W) / 2));
+    int Y = std::max(10, static_cast<int>(pr.top + ((pr.bottom - pr.top) - H) / 2));
 
     HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, CLS, L"Adapter & GreenDPI Settings — VIRUS",
                                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, X, Y, W, H, parent, nullptr, GetModuleHandleW(nullptr), &st);
@@ -925,52 +999,93 @@ inline bool show_adapter_dpi_settings_dialog(HWND parent, AppSettings& settings)
     };
 
     // Group 1: Virtual Network Adapter (Sing-box Wintun)
-    mk(L"BUTTON", L"Virtual Network Adapter (Sing-box Wintun — Zero Custom Kernel Driver)", BS_GROUPBOX, 14, 10, 526, 206, 0, 0, true);
-    st.chk_tun_en = mk(L"BUTTON", L"Enable VIRUS Virtual TUN Adapter", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 32, 260, 20);
+    mk(L"BUTTON", L"Virtual Network Adapter (Sing-box Wintun — Zero Custom Kernel Driver)", BS_GROUPBOX, 14, 10, 656, 194, 0, 0, true);
+    st.chk_tun_en = mk(L"BUTTON", L"Enable VIRUS Virtual TUN Adapter", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 30, 260, 20);
+    st.chk_auto_fw = mk(L"BUTTON", L"Auto Windows Firewall Rule", BS_AUTOCHECKBOX | WS_TABSTOP, 360, 30, 220, 20);
 
-    mk(L"STATIC", L"Adapter Name:", 0, 28, 60, 96, 18);
-    st.ed_name = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 128, 57, 176, 23, 7001, WS_EX_CLIENTEDGE);
-    mk(L"STATIC", L"TUN Stack:", 0, 320, 60, 74, 18);
-    st.cb_stack = mk(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, 398, 57, 126, 110, 7002);
-    SendMessageW(st.cb_stack, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"mixed (Default)"));
+    mk(L"STATIC", L"Adapter Name:", 0, 28, 58, 96, 18);
+    st.ed_name = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 128, 55, 208, 22, 7001, WS_EX_CLIENTEDGE);
+    mk(L"STATIC", L"TUN Stack:", 0, 360, 58, 76, 18);
+    st.cb_stack = mk(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, 444, 55, 210, 110, 7002);
+    SendMessageW(st.cb_stack, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"gvisor (Default)"));
+    SendMessageW(st.cb_stack, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"mixed"));
     SendMessageW(st.cb_stack, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"system"));
-    SendMessageW(st.cb_stack, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"gvisor"));
 
-    mk(L"STATIC", L"IPv4 CIDR:", 0, 28, 92, 96, 18);
-    st.ed_ipv4 = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 128, 89, 176, 23, 7003, WS_EX_CLIENTEDGE);
-    mk(L"STATIC", L"MTU:", 0, 320, 92, 74, 18);
-    st.ed_mtu = mk(L"EDIT", L"", WS_TABSTOP | ES_NUMBER, 398, 89, 126, 23, 7004, WS_EX_CLIENTEDGE);
+    mk(L"STATIC", L"IPv4 CIDR:", 0, 28, 86, 96, 18);
+    st.ed_ipv4 = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 128, 83, 208, 22, 7003, WS_EX_CLIENTEDGE);
+    mk(L"STATIC", L"MTU:", 0, 360, 86, 76, 18);
+    st.ed_mtu = mk(L"EDIT", L"", WS_TABSTOP | ES_NUMBER, 444, 83, 210, 22, 7004, WS_EX_CLIENTEDGE);
 
-    mk(L"STATIC", L"IPv6 CIDR:", 0, 28, 124, 96, 18);
-    st.ed_ipv6 = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 128, 121, 396, 23, 7005, WS_EX_CLIENTEDGE);
+    mk(L"STATIC", L"IPv6 CIDR:", 0, 28, 114, 96, 18);
+    st.ed_ipv6 = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 128, 111, 208, 22, 7005, WS_EX_CLIENTEDGE);
+    mk(L"STATIC", L"Outbound IP:", 0, 360, 114, 82, 18);
+    st.ed_out_ip = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 444, 111, 210, 22, 7011, WS_EX_CLIENTEDGE);
 
-    st.chk_auto_route = mk(L"BUTTON", L"Auto Route", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 154, 110, 20);
-    st.chk_strict_route = mk(L"BUTTON", L"Strict Route", BS_AUTOCHECKBOX | WS_TABSTOP, 152, 154, 115, 20);
-    st.chk_sniff = mk(L"BUTTON", L"Protocol Sniffing (TLS/HTTP)", BS_AUTOCHECKBOX | WS_TABSTOP, 280, 154, 210, 20);
+    st.chk_auto_route = mk(L"BUTTON", L"Auto Route", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 142, 110, 20);
+    st.chk_strict_route = mk(L"BUTTON", L"Strict Route", BS_AUTOCHECKBOX | WS_TABSTOP, 160, 142, 120, 20);
+    st.chk_sniff = mk(L"BUTTON", L"Protocol Sniffing (TLS/HTTP)", BS_AUTOCHECKBOX | WS_TABSTOP, 360, 142, 230, 20);
 
-    mk(L"STATIC", L"Exclude CIDRs:", 0, 28, 184, 96, 18);
-    st.ed_excl = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 128, 181, 396, 23, 7006, WS_EX_CLIENTEDGE);
+    mk(L"STATIC", L"Exclude CIDRs:", 0, 28, 171, 96, 18);
+    st.ed_excl = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 128, 168, 526, 22, 7006, WS_EX_CLIENTEDGE);
 
-    // Group 2: GreenDPI Circumvention & Encrypted DoH
-    mk(L"BUTTON", L"GreenDPI Circumvention && Encrypted DNS-over-HTTPS (Default: ON)", BS_GROUPBOX, 14, 226, 526, 216, 0, 0, true);
-    st.chk_dpi_en = mk(L"BUTTON", L"Enable DPI Circumvention by Default (Zero-Restart)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 248, 360, 20);
-    st.chk_sni_mid = mk(L"BUTTON", L"Surgical SNI-Midpoint Split (2.2 KB Post-Quantum ML-KEM Safe)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 274, 460, 20);
-    st.chk_tls_rec = mk(L"BUTTON", L"RFC 8446 TLS Record-Layer Split (Optional — keep OFF for Cloudflare/nyaa.si)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 300, 500, 20);
+    // Group 2: ALL GreenTunnel / GreenDPI-Circumvention Options
+    mk(L"BUTTON", L"GreenTunnel / GreenDPI Circumvention && Encrypted DNS (All Options)", BS_GROUPBOX, 14, 212, 656, 364, 0, 0, true);
+    st.chk_dpi_en = mk(L"BUTTON", L"Enable DPI Circumvention (Default: ON)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 234, 290, 20);
+    st.chk_sni_mid = mk(L"BUTTON", L"Surgical SNI-Midpoint Split (PQ ML-KEM Safe)", BS_AUTOCHECKBOX | WS_TABSTOP, 340, 234, 316, 20);
 
-    mk(L"STATIC", L"Fallback Chunk (B):", 0, 28, 330, 118, 18);
-    st.ed_frag_sz = mk(L"EDIT", L"", WS_TABSTOP | ES_NUMBER, 150, 327, 92, 23, 7007, WS_EX_CLIENTEDGE);
-    mk(L"STATIC", L"Delay (ms):", 0, 268, 330, 74, 18);
-    st.ed_frag_delay = mk(L"EDIT", L"", WS_TABSTOP | ES_NUMBER, 346, 327, 92, 23, 7008, WS_EX_CLIENTEDGE);
+    st.chk_tls_rec = mk(L"BUTTON", L"TLS Record Split (--tls-records)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 258, 290, 20);
+    st.chk_https_only = mk(L"BUTTON", L"HTTPS-Only Mode (--https-only)", BS_AUTOCHECKBOX | WS_TABSTOP, 340, 258, 300, 20);
 
-    st.chk_doh_en = mk(L"BUTTON", L"Enable Encrypted DNS-over-HTTPS (Prevent ISP DNS Poisoning)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 358, 460, 20);
-    mk(L"STATIC", L"Primary DoH:", 0, 28, 386, 92, 18);
-    st.ed_doh_pri = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 124, 383, 400, 23, 7009, WS_EX_CLIENTEDGE);
-    mk(L"STATIC", L"Fallback DoH:", 0, 28, 414, 92, 18);
-    st.ed_doh_fb = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 124, 411, 400, 23, 7010, WS_EX_CLIENTEDGE);
+    st.chk_allow_lan = mk(L"BUTTON", L"Allow LAN Proxy (0.0.0.0)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 282, 190, 20);
+    st.chk_sys_proxy = mk(L"BUTTON", L"Windows System Proxy", BS_AUTOCHECKBOX | WS_TABSTOP, 236, 282, 180, 20);
+    st.chk_silent = mk(L"BUTTON", L"Silent Mode (--silent)", BS_AUTOCHECKBOX | WS_TABSTOP, 444, 282, 200, 20);
 
-    mk(L"BUTTON", L"Reset Defaults", WS_TABSTOP, 14, 456, 112, 28, 7101);
-    mk(L"BUTTON", L"OK", WS_TABSTOP | BS_DEFPUSHBUTTON, 360, 456, 86, 28, IDOK);
-    mk(L"BUTTON", L"Cancel", WS_TABSTOP, 454, 456, 86, 28, IDCANCEL);
+    mk(L"STATIC", L"Chunk (B):", 0, 28, 312, 70, 18);
+    st.ed_frag_sz = mk(L"EDIT", L"", WS_TABSTOP | ES_NUMBER, 100, 309, 64, 22, 7007, WS_EX_CLIENTEDGE);
+    mk(L"STATIC", L"Delay (ms):", 0, 178, 312, 72, 18);
+    st.ed_frag_delay = mk(L"EDIT", L"", WS_TABSTOP | ES_NUMBER, 252, 309, 64, 22, 7008, WS_EX_CLIENTEDGE);
+    mk(L"STATIC", L"Bind Host:", 0, 336, 312, 68, 18);
+    st.ed_gt_host = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 408, 309, 114, 22, 7012, WS_EX_CLIENTEDGE);
+    mk(L"STATIC", L"Port:", 0, 534, 312, 36, 18);
+    st.ed_gt_port = mk(L"EDIT", L"", WS_TABSTOP | ES_NUMBER, 574, 309, 80, 22, 7013, WS_EX_CLIENTEDGE);
+
+    mk(L"STATIC", L"DNS Mode (--dns):", 0, 28, 344, 116, 18);
+    st.cb_dns_mode = mk(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, 148, 341, 188, 120, 7014);
+    SendMessageW(st.cb_dns_mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Over HTTPS (DoH)"));
+    SendMessageW(st.cb_dns_mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Over TLS (DoT)"));
+    SendMessageW(st.cb_dns_mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Plain UDP DNS"));
+    SendMessageW(st.cb_dns_mode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"System DNS (Off)"));
+
+    mk(L"STATIC", L"IP Family (--family):", 0, 360, 344, 122, 18);
+    st.cb_ip_fam = mk(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, 488, 341, 166, 110, 7015);
+    SendMessageW(st.cb_ip_fam, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"ipv4 (Default)"));
+    SendMessageW(st.cb_ip_fam, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"ipv6"));
+    SendMessageW(st.cb_ip_fam, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"dual (IPv4 + IPv6)"));
+
+    st.chk_doh_en = mk(L"BUTTON", L"Enable Encrypted DNS (Prevent ISP Poisoning)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 372, 300, 20);
+    st.chk_strict_dns = mk(L"BUTTON", L"Strict Encrypted DNS (No Plain Fallback)", BS_AUTOCHECKBOX | WS_TABSTOP, 340, 372, 310, 20);
+
+    mk(L"STATIC", L"Primary DoH URL:", 0, 28, 402, 116, 18);
+    st.ed_doh_pri = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 148, 399, 506, 22, 7009, WS_EX_CLIENTEDGE);
+    mk(L"STATIC", L"Fallback DoH URL:", 0, 28, 432, 116, 18);
+    st.ed_doh_fb = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 148, 429, 506, 22, 7010, WS_EX_CLIENTEDGE);
+
+    mk(L"STATIC", L"DoT Host (--dot):", 0, 28, 462, 116, 18);
+    st.ed_dot_host = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 148, 459, 188, 22, 7016, WS_EX_CLIENTEDGE);
+    mk(L"STATIC", L"DoT Port:", 0, 352, 462, 62, 18);
+    st.ed_dot_port = mk(L"EDIT", L"", WS_TABSTOP | ES_NUMBER, 418, 459, 68, 22, 7017, WS_EX_CLIENTEDGE);
+    mk(L"STATIC", L"DNS Cache:", 0, 502, 462, 74, 18);
+    st.ed_dns_cache = mk(L"EDIT", L"", WS_TABSTOP | ES_NUMBER, 580, 459, 74, 22, 7018, WS_EX_CLIENTEDGE);
+
+    mk(L"STATIC", L"Plain DNS Server:", 0, 28, 492, 116, 18);
+    st.ed_plain_dns = mk(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 148, 489, 188, 22, 7019, WS_EX_CLIENTEDGE);
+
+    mk(L"STATIC", L"All GreenTunnel v3 / GreenDPI-Circumvention options persist in virus_settings.ini and apply live.",
+       0, 28, 528, 626, 36);
+
+    mk(L"BUTTON", L"Reset Defaults", WS_TABSTOP, 14, 588, 120, 28, 7101);
+    mk(L"BUTTON", L"OK", WS_TABSTOP | BS_DEFPUSHBUTTON, 492, 588, 86, 28, IDOK);
+    mk(L"BUTTON", L"Cancel", WS_TABSTOP, 584, 588, 86, 28, IDCANCEL);
 
     st.load_to_controls();
     run_modal_loop(dlg, parent, st.done);

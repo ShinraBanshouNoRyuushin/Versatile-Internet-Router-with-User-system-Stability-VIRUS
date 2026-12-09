@@ -20,6 +20,8 @@ struct AppSettings {
     std::string log_file_path;
     bool direct_bypass = false;
     bool always_on_top = false;
+    bool close_to_tray = false;
+    bool minimize_to_tray = false;
     std::string privilege_level = "admin"; // "admin" | "system" | "trustedinstaller"
     int active_right_tab = 0;
     int win_x = -1;
@@ -41,19 +43,36 @@ struct AppSettings {
     bool adapter_sniff = true;
     std::string adapter_exclude_cidrs = "127.0.0.0/8, 192.168.0.0/16, 169.254.0.0/16";
 
-    // --- Built-In DPI Circumvention Settings (Merged from GreenDPI-Circumvention, ON by default) ---
+    // --- Built-In GreenTunnel / GreenDPI-Circumvention Options (100% Parity, ON by default) ---
     bool dpi_enabled = true;
     int dpi_fragment_size = 40;
     bool dpi_sni_midpoint = true;
     bool dpi_tls_records = false;
     int dpi_fragment_delay_ms = 0;
 
-    // --- Encrypted DNS (DoH) Settings (Merged from GreenDPI-Circumvention, ON by default) ---
+    // GreenTunnel Proxy & Network Options
+    std::string gt_bind_host = "127.0.0.1";
+    int gt_proxy_port = DEFAULT_LOCAL_PROXY_PORT;
+    bool gt_https_only = false;
+    bool gt_system_proxy = false;
+    bool gt_allow_lan = false;
+    bool gt_auto_firewall = true;
+    std::string gt_outbound_ip = "";
+    bool gt_silent_mode = false;
+
+    // GreenTunnel Encrypted DNS Options (DoH / DoT / Plain / System)
+    std::string gt_dns_mode = "doh"; // "doh" | "dot" | "plain" | "system"
     bool doh_enabled = true;
     std::string doh_primary = "https://1.1.1.1/dns-query";
     std::string doh_fallback = "https://8.8.8.8/dns-query";
+    std::string gt_dot_host = "1.1.1.1";
+    int gt_dot_port = 853;
+    std::string gt_plain_dns = "1.1.1.1";
+    std::string gt_ip_family = "ipv4"; // "ipv4" | "ipv6" | "dual"
+    bool gt_strict_encrypted_dns = true;
+    int gt_dns_cache_size = 2048;
 
-    // --- Full Sing-box Configuration Parameters (All 97+ parameters across Log/TUN/DNS/Route/Dial/NTP/Cert/Experimental) ---
+    // --- Full Sing-box Configuration Parameters (All 107+ parameters across Log/TUN/DNS/Route/Dial/NTP/Cert/Experimental) ---
     std::map<std::string, std::string> sb_params;
 
     DpiConfig to_dpi_config() const {
@@ -62,7 +81,7 @@ struct AppSettings {
         d.fragment_size = std::clamp(dpi_fragment_size, 2, 1400);
         d.sni_midpoint_split = dpi_sni_midpoint;
         d.tls_records = dpi_tls_records;
-        d.fragment_delay_ms = std::clamp(dpi_fragment_delay_ms, 0, 200);
+        d.fragment_delay_ms = std::clamp(dpi_fragment_delay_ms, 0, 500);
         return d;
     }
 
@@ -150,6 +169,20 @@ inline std::string sanitize_privilege_level(std::string s) {
     return "admin";
 }
 
+inline std::string sanitize_dns_mode(std::string s) {
+    s = trim(s);
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (s == "doh" || s == "dot" || s == "plain" || s == "system") return s;
+    return "doh";
+}
+
+inline std::string sanitize_ip_family(std::string s) {
+    s = trim(s);
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (s == "ipv4" || s == "ipv6" || s == "dual") return s;
+    return "ipv4";
+}
+
 inline std::string strip_legacy_overlapping_exclude(const std::string& csv) {
     std::vector<std::string> kept;
     std::stringstream ss(csv);
@@ -182,6 +215,7 @@ inline bool load_app_settings(const std::string& exe_dir, AppSettings& out) {
     bool had_sb_log_enabled = false;
     bool had_legacy_log_disabled = false;
     bool legacy_log_disabled_val = false;
+    bool had_gt_dns_mode = false;
     int loaded_schema_ver = 1;
     while (std::getline(f, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -216,6 +250,8 @@ inline bool load_app_settings(const std::string& exe_dir, AppSettings& out) {
         else if (k == "log_file_path") out.log_file_path = v;
         else if (k == "direct_bypass") out.direct_bypass = settings_detail::parse_bool(v, false);
         else if (k == "always_on_top") out.always_on_top = settings_detail::parse_bool(v, false);
+        else if (k == "close_to_tray") out.close_to_tray = settings_detail::parse_bool(v, false);
+        else if (k == "minimize_to_tray") out.minimize_to_tray = settings_detail::parse_bool(v, false);
         else if (k == "privilege_level") out.privilege_level = settings_detail::sanitize_privilege_level(v);
         else if (k == "settings_schema_version") loaded_schema_ver = std::max(1, settings_detail::parse_int(v, 1));
         else if (k == "active_right_tab") out.active_right_tab = std::clamp(settings_detail::parse_int(v, 0), 0, 1);
@@ -235,15 +271,35 @@ inline bool load_app_settings(const std::string& exe_dir, AppSettings& out) {
         else if (k == "adapter_strict_route") out.adapter_strict_route = settings_detail::parse_bool(v, false);
         else if (k == "adapter_sniff") out.adapter_sniff = settings_detail::parse_bool(v, true);
         else if (k == "adapter_exclude_cidrs") out.adapter_exclude_cidrs = v;
-        // DPI & DoH settings
+        // DPI & GreenTunnel settings
         else if (k == "dpi_enabled") out.dpi_enabled = settings_detail::parse_bool(v, true);
         else if (k == "dpi_fragment_size") out.dpi_fragment_size = std::clamp(settings_detail::parse_int(v, 40), 2, 1400);
         else if (k == "dpi_sni_midpoint") out.dpi_sni_midpoint = settings_detail::parse_bool(v, true);
         else if (k == "dpi_tls_records") out.dpi_tls_records = settings_detail::parse_bool(v, false);
-        else if (k == "dpi_fragment_delay_ms") out.dpi_fragment_delay_ms = std::clamp(settings_detail::parse_int(v, 0), 0, 200);
+        else if (k == "dpi_fragment_delay_ms") out.dpi_fragment_delay_ms = std::clamp(settings_detail::parse_int(v, 0), 0, 500);
+        else if (k == "gt_bind_host" && !v.empty()) out.gt_bind_host = v;
+        else if (k == "gt_proxy_port") out.gt_proxy_port = std::clamp(settings_detail::parse_int(v, DEFAULT_LOCAL_PROXY_PORT), 1024, 65535);
+        else if (k == "gt_https_only") out.gt_https_only = settings_detail::parse_bool(v, false);
+        else if (k == "gt_system_proxy") out.gt_system_proxy = settings_detail::parse_bool(v, false);
+        else if (k == "gt_allow_lan") out.gt_allow_lan = settings_detail::parse_bool(v, false);
+        else if (k == "gt_auto_firewall") out.gt_auto_firewall = settings_detail::parse_bool(v, true);
+        else if (k == "gt_outbound_ip") out.gt_outbound_ip = v;
+        else if (k == "gt_silent_mode") out.gt_silent_mode = settings_detail::parse_bool(v, false);
+        else if (k == "gt_dns_mode") { out.gt_dns_mode = settings_detail::sanitize_dns_mode(v); had_gt_dns_mode = true; }
         else if (k == "doh_enabled") out.doh_enabled = settings_detail::parse_bool(v, true);
         else if (k == "doh_primary" && !v.empty()) out.doh_primary = v;
         else if (k == "doh_fallback" && !v.empty()) out.doh_fallback = v;
+        else if (k == "gt_dot_host" && !v.empty()) out.gt_dot_host = v;
+        else if (k == "gt_dot_port") out.gt_dot_port = std::clamp(settings_detail::parse_int(v, 853), 1, 65535);
+        else if (k == "gt_plain_dns" && !v.empty()) out.gt_plain_dns = v;
+        else if (k == "gt_ip_family") out.gt_ip_family = settings_detail::sanitize_ip_family(v);
+        else if (k == "gt_strict_encrypted_dns") out.gt_strict_encrypted_dns = settings_detail::parse_bool(v, true);
+        else if (k == "gt_dns_cache_size") out.gt_dns_cache_size = std::clamp(settings_detail::parse_int(v, 2048), 64, 65536);
+    }
+    if (!had_gt_dns_mode) {
+        out.gt_dns_mode = out.doh_enabled ? "doh" : "system";
+    } else {
+        out.doh_enabled = (out.gt_dns_mode != "system");
     }
     // Auto-migrate legacy v1.4.0 inverted sb_log.disabled -> positive sb_log.enabled (#29)
     if (!had_sb_log_enabled && had_legacy_log_disabled) {
@@ -292,6 +348,8 @@ inline bool save_app_settings(const std::string& exe_dir, const AppSettings& s) 
           << "log_file_path=" << s.log_file_path << "\n"
           << "direct_bypass=" << (s.direct_bypass ? "true" : "false") << "\n"
           << "always_on_top=" << (s.always_on_top ? "true" : "false") << "\n"
+          << "close_to_tray=" << (s.close_to_tray ? "true" : "false") << "\n"
+          << "minimize_to_tray=" << (s.minimize_to_tray ? "true" : "false") << "\n"
           << "privilege_level=" << settings_detail::sanitize_privilege_level(s.privilege_level) << "\n"
           << "settings_schema_version=" << s.settings_schema_version << "\n"
           << "active_right_tab=" << s.active_right_tab << "\n"
@@ -317,9 +375,24 @@ inline bool save_app_settings(const std::string& exe_dir, const AppSettings& s) 
           << "dpi_sni_midpoint=" << (s.dpi_sni_midpoint ? "true" : "false") << "\n"
           << "dpi_tls_records=" << (s.dpi_tls_records ? "true" : "false") << "\n"
           << "dpi_fragment_delay_ms=" << s.dpi_fragment_delay_ms << "\n"
+          << "gt_bind_host=" << (s.gt_bind_host.empty() ? "127.0.0.1" : s.gt_bind_host) << "\n"
+          << "gt_proxy_port=" << std::clamp(s.gt_proxy_port, 1024, 65535) << "\n"
+          << "gt_https_only=" << (s.gt_https_only ? "true" : "false") << "\n"
+          << "gt_system_proxy=" << (s.gt_system_proxy ? "true" : "false") << "\n"
+          << "gt_allow_lan=" << (s.gt_allow_lan ? "true" : "false") << "\n"
+          << "gt_auto_firewall=" << (s.gt_auto_firewall ? "true" : "false") << "\n"
+          << "gt_outbound_ip=" << s.gt_outbound_ip << "\n"
+          << "gt_silent_mode=" << (s.gt_silent_mode ? "true" : "false") << "\n"
+          << "gt_dns_mode=" << settings_detail::sanitize_dns_mode(s.gt_dns_mode) << "\n"
           << "doh_enabled=" << (s.doh_enabled ? "true" : "false") << "\n"
           << "doh_primary=" << s.doh_primary << "\n"
-          << "doh_fallback=" << s.doh_fallback << "\n\n"
+          << "doh_fallback=" << s.doh_fallback << "\n"
+          << "gt_dot_host=" << (s.gt_dot_host.empty() ? "1.1.1.1" : s.gt_dot_host) << "\n"
+          << "gt_dot_port=" << std::clamp(s.gt_dot_port, 1, 65535) << "\n"
+          << "gt_plain_dns=" << (s.gt_plain_dns.empty() ? "1.1.1.1" : s.gt_plain_dns) << "\n"
+          << "gt_ip_family=" << settings_detail::sanitize_ip_family(s.gt_ip_family) << "\n"
+          << "gt_strict_encrypted_dns=" << (s.gt_strict_encrypted_dns ? "true" : "false") << "\n"
+          << "gt_dns_cache_size=" << std::clamp(s.gt_dns_cache_size, 64, 65536) << "\n\n"
           << "[Singbox]\n";
         AppSettings eff = s;
         auto fill_if_absent = [&](const char* k, const std::string& v) {

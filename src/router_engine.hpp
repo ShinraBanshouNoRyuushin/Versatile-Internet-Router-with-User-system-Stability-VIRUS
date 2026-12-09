@@ -63,6 +63,7 @@ inline std::string conn_status_to_string(ConnStatus s) {
 struct ConnectionRecord {
     uint64_t id = 0;
     std::string app_name = "Unknown";
+    std::string process_path;
     uint32_t pid = 0;
     bool is_64bit = true;
     std::string target_host;
@@ -146,8 +147,9 @@ inline std::string get_local_computer_name() {
     return "LOCALHOST";
 }
 
-inline void resolve_local_client_process(uint16_t client_port_host_order, std::string& app_name, uint32_t& pid_out, bool& is_64bit) {
+inline void resolve_local_client_process(uint16_t client_port_host_order, std::string& app_name, std::string& process_path_out, uint32_t& pid_out, bool& is_64bit) {
     app_name = "LocalClient";
+    process_path_out.clear();
     pid_out = 0;
     is_64bit = true;
 
@@ -177,6 +179,7 @@ inline void resolve_local_client_process(uint16_t client_port_host_order, std::s
             if (ulen > 0) {
                 std::string full(static_cast<size_t>(ulen), '\0');
                 WideCharToMultiByte(CP_UTF8, 0, path_w, static_cast<int>(plen), full.data(), ulen, nullptr, nullptr);
+                process_path_out = full;
                 size_t sl = full.find_last_of("\\/");
                 app_name = (sl == std::string::npos) ? full : full.substr(sl + 1);
             }
@@ -218,7 +221,10 @@ public:
             app_settings_ = initial_settings;
         }
         adapter_monitor_.set_virus_adapter_name(initial_settings.effective_adapter_name());
-        doh_resolver_.configure(initial_settings.doh_enabled, initial_settings.doh_primary, initial_settings.doh_fallback);
+        doh_resolver_.configure(initial_settings.doh_enabled, initial_settings.doh_primary, initial_settings.doh_fallback,
+                                initial_settings.gt_dns_mode, initial_settings.gt_dot_host, initial_settings.gt_dot_port,
+                                initial_settings.gt_plain_dns, initial_settings.gt_ip_family,
+                                initial_settings.gt_strict_encrypted_dns, initial_settings.gt_dns_cache_size);
         rule_engine_.update_profile(initial_profile);
         rule_engine_.set_direct_bypass(initial_direct_bypass);
 
@@ -310,7 +316,10 @@ public:
             app_settings_ = s;
         }
         adapter_monitor_.set_virus_adapter_name(s.effective_adapter_name());
-        doh_resolver_.configure(s.doh_enabled, s.doh_primary, s.doh_fallback);
+        doh_resolver_.configure(s.doh_enabled, s.doh_primary, s.doh_fallback,
+                                s.gt_dns_mode, s.gt_dot_host, s.gt_dot_port,
+                                s.gt_plain_dns, s.gt_ip_family,
+                                s.gt_strict_encrypted_dns, s.gt_dns_cache_size);
         doh_resolver_.clear_cache();
         add_log(LogSeverity::NORMAL, 5, "Adapter & DPI settings applied live (Adapter=" + s.effective_adapter_name() +
                 ", Stack=" + s.adapter_stack + ", MTU=" + std::to_string(s.adapter_mtu) +
@@ -498,10 +507,12 @@ private:
     std::shared_ptr<LiveConn> register_connection(const std::string& app, uint32_t pid, bool is64,
                                                   const std::string& host, uint16_t port,
                                                   const std::string& rule, const std::string& action,
-                                                  const std::string& proto = "TCP") {
+                                                  const std::string& proto = "TCP",
+                                                  const std::string& proc_path = "") {
         auto lc = std::make_shared<LiveConn>();
         lc->rec.id = ++conn_id_seq_;
         lc->rec.app_name = app;
+        lc->rec.process_path = proc_path;
         lc->rec.pid = pid;
         lc->rec.is_64bit = is64;
         lc->rec.target_host = host;
@@ -553,7 +564,16 @@ private:
         setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt));
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        {
+            AppSettings cur_s = get_app_settings();
+            if (cur_s.gt_allow_lan || cur_s.gt_bind_host == "0.0.0.0") {
+                addr.sin_addr.s_addr = htonl(INADDR_ANY);
+            } else if (!cur_s.gt_bind_host.empty() && inet_pton(AF_INET, cur_s.gt_bind_host.c_str(), &addr.sin_addr) == 1) {
+                // bound to configured host
+            } else {
+                addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            }
+        }
         addr.sin_port = htons(port);
         if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || listen(s, SOMAXCONN) != 0) {
             closesocket(s);
@@ -580,9 +600,10 @@ private:
         setsockopt(client.get(), SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
 
         std::string app_name;
+        std::string proc_path;
         uint32_t pid = 0;
         bool is64 = true;
-        resolve_local_client_process(cli_port, app_name, pid, is64);
+        resolve_local_client_process(cli_port, app_name, proc_path, pid, is64);
 
         uint8_t first = 0;
         if (recv(client.get(), reinterpret_cast<char*>(&first), 1, MSG_PEEK) <= 0) return;
@@ -665,6 +686,11 @@ private:
                     target_host = hostport;
                     target_port = 80;
                 }
+                if (get_app_settings().gt_https_only) {
+                    const char* rej = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+                    net::send_all(client.get(), rej, std::strlen(rej));
+                    return;
+                }
                 http_initial_payload = method + " " + path + " " + ver + req_hdr.substr(eol);
             }
         }
@@ -696,7 +722,8 @@ private:
         }
 
         auto lc = register_connection(app_name, pid, is64, target_host, target_port, eval.rule_name,
-                                      (apply_dpi && eval.action_label.find("DPI") == std::string::npos) ? (eval.action_label + " [DPI]") : eval.action_label);
+                                      (apply_dpi && eval.action_label.find("DPI") == std::string::npos) ? (eval.action_label + " [DPI]") : eval.action_label,
+                                      "TCP", proc_path);
         std::string app_tag = app_name + (is64 ? " *64" : "") + (pid ? " (" + std::to_string(pid) + ")" : "");
         std::string target_str = target_host + ":" + std::to_string(target_port);
 
@@ -790,7 +817,9 @@ private:
             lc->remote_sock = remote.get();
         }
         int col_k = (eval.action_type == ActionType::DIRECT) ? 1 : 2;
-        add_log(LogSeverity::NORMAL, col_k, app_tag + " - " + target_str + " open through " + used_desc + " (Rule: " + eval.rule_name + ")");
+        if (!cur_cfg.gt_silent_mode) {
+            add_log(LogSeverity::NORMAL, col_k, app_tag + " - " + target_str + " open through " + used_desc + " (Rule: " + eval.rule_name + ")");
+        }
 
         char buf[16384];
         bool first_client_chunk = http_initial_payload.empty();
@@ -832,9 +861,11 @@ private:
         }
 
         finish_connection(lc, ConnStatus::CLOSED);
-        add_log(LogSeverity::NORMAL, 4, app_tag + " - " + target_str + " close, " +
-                std::to_string(lc->rec.bytes_sent) + " bytes sent, " +
-                std::to_string(lc->rec.bytes_recv) + " bytes received");
+        if (!cur_cfg.gt_silent_mode) {
+            add_log(LogSeverity::NORMAL, 4, app_tag + " - " + target_str + " close, " +
+                    std::to_string(lc->rec.bytes_sent) + " bytes sent, " +
+                    std::to_string(lc->rec.bytes_recv) + " bytes received");
+        }
     }
 
     // Syncs real system-wide TUN connections & traffic from Sing-box Clash API into VIRUS live GUI
@@ -861,13 +892,18 @@ private:
         last_clash_up_ = up_tot;
         last_clash_dn_ = dn_tot;
 
+        ProxifierProfile cur_prof = rule_engine_.snapshot();
+        AppSettings cur_set = get_app_settings();
+        std::string uplink_name = singbox_.active_uplink_name();
+        auto ad_tags = singbox_.active_adapter_tags();
         std::set<std::string> seen_ids;
         for (const auto& c : snap) {
             seen_ids.insert(c.id);
             auto it = clash_conns_.find(c.id);
             if (it == clash_conns_.end()) {
-                std::string act = (c.outbound == "direct") ? "Direct (TUN)" : c.outbound + " (TUN)";
-                auto lc = register_connection(c.app_name, 0, true, c.target_host, c.target_port, c.rule_name, act, c.network);
+                std::string clean_rule = format_clash_rule_display(c.rule_name, c.app_name, cur_prof);
+                std::string act = format_clash_outbound_display(c.outbound, cur_prof, cur_set, uplink_name, ad_tags);
+                auto lc = register_connection(c.app_name, 0, false, c.target_host, c.target_port, clean_rule, act, c.network, c.process_path);
                 lc->clash_id = c.id;
                 {
                     std::lock_guard lk(conn_mu_);
@@ -877,8 +913,10 @@ private:
                 }
                 clash_conns_[c.id] = lc;
                 int ck = (c.outbound == "direct") ? 1 : 2;
-                add_log(LogSeverity::NORMAL, ck, c.app_name + " - " + c.target_host + ":" + std::to_string(c.target_port) +
-                        " [" + c.network + "] open through " + act);
+                if (!cur_set.gt_silent_mode) {
+                    add_log(LogSeverity::NORMAL, ck, c.app_name + " - " + c.target_host + ":" + std::to_string(c.target_port) +
+                            " [" + c.network + "] open through " + act + " (Rule: " + clean_rule + ")");
+                }
             } else {
                 std::lock_guard lk(conn_mu_);
                 it->second->rec.bytes_sent = c.upload;
@@ -1006,8 +1044,30 @@ private:
                       << "\"privilege_level\":\"" << privilege_level_name(PrivilegeManager::instance().active_level()) << "\","
                       << "\"privilege_badge\":\"" << sb_detail::json_escape(PrivilegeManager::instance().active_badge_text()) << "\","
                       << "\"is_elevated\":" << (is_process_elevated() ? "true" : "false") << ","
+                      << "\"close_to_tray\":" << (get_app_settings().close_to_tray ? "true" : "false") << ","
+                      << "\"minimize_to_tray\":" << (get_app_settings().minimize_to_tray ? "true" : "false") << ","
+                      << "\"gt_dns_mode\":\"" << sb_detail::json_escape(get_app_settings().gt_dns_mode) << "\","
+                      << "\"gt_https_only\":" << (get_app_settings().gt_https_only ? "true" : "false") << ","
+                      << "\"gt_allow_lan\":" << (get_app_settings().gt_allow_lan ? "true" : "false") << ","
+                      << "\"gt_strict_encrypted_dns\":" << (get_app_settings().gt_strict_encrypted_dns ? "true" : "false") << ","
+                      << "\"gt_dns_cache_size\":" << get_app_settings().gt_dns_cache_size << ","
+                      << "\"gt_ip_family\":\"" << sb_detail::json_escape(get_app_settings().gt_ip_family) << "\","
                       << "\"zero_wfp_kernel_driver\":true"
                       << "}";
+        } else if (req.rfind("GET /api/connections", 0) == 0) {
+            auto conns = get_connections_snapshot();
+            resp_json << "{\"connections\":[";
+            for (size_t i = 0; i < conns.size() && i < 100; ++i) {
+                if (i) resp_json << ",";
+                const auto& c = conns[i];
+                resp_json << "{\"app\":\"" << sb_detail::json_escape(c.app_name) << "\","
+                          << "\"path\":\"" << sb_detail::json_escape(c.process_path) << "\","
+                          << "\"target\":\"" << sb_detail::json_escape(c.target_host) << ":" << c.target_port << "\","
+                          << "\"rule\":\"" << sb_detail::json_escape(c.rule_name) << "\","
+                          << "\"action\":\"" << sb_detail::json_escape(c.action_desc) << "\","
+                          << "\"proto\":\"" << sb_detail::json_escape(c.protocol) << "\"}";
+            }
+            resp_json << "]}";
         } else if (req.rfind("POST /api/profile", 0) == 0) {
             ProxifierProfile next;
             if (parse_ppx_xml(body, next)) {

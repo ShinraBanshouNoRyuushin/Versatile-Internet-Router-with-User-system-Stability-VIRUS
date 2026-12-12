@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/assets/hero-banner.svg" alt="VIRUS Router" width="100%" />
+  <img src="docs/assets/hero-banner.webp" alt="VIRUS Router" width="100%" />
   <br /><br />
   <a href="https://github.com/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS/releases/latest"><img src="https://img.shields.io/github/v/release/ShinraBanshouNoRyuushin/Versatile-Internet-Router-with-User-system-Stability-VIRUS?style=flat-square&color=F59E0B" alt="Release" /></a>
   <img src="https://img.shields.io/badge/C%2B%2B-23-00599C?style=flat-square" alt="C++23" />

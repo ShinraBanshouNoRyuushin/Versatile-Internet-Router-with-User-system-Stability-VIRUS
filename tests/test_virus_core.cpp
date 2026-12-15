@@ -469,6 +469,100 @@ int main() {
         std::filesystem::remove_all(tmp160, ec);
     }
 
-    std::cout << "[PASS] All " << g_pass << " VIRUS v1.6.0 C++23 core unit tests passed!\n";
+    // --- v1.6.1 Regression Tests (#44-#48) ---
+    {
+        // #45: Build a realistic 1,800+ byte Post-Quantum TLS 1.3 ClientHello (X25519MLKEM768)
+        // where a 1,216-byte key_share extension precedes server_name (release-assets.githubusercontent.com)
+        std::string host = "release-assets.githubusercontent.com";
+        std::vector<uint8_t> exts;
+        // Extension 1: key_share (0x0033) of 1,216 bytes (simulating Chrome ML-KEM PQ key share)
+        exts.push_back(0x00); exts.push_back(0x33);
+        exts.push_back(static_cast<uint8_t>((1216 >> 8) & 0xFF));
+        exts.push_back(static_cast<uint8_t>(1216 & 0xFF));
+        exts.insert(exts.end(), 1216, 0xAB);
+        // Extension 2: padding (0x0015) of 300 bytes to push SNI past the 1,380-byte MSS boundary
+        exts.push_back(0x00); exts.push_back(0x15);
+        exts.push_back(static_cast<uint8_t>((300 >> 8) & 0xFF));
+        exts.push_back(static_cast<uint8_t>(300 & 0xFF));
+        exts.insert(exts.end(), 300, 0x00);
+        // Extension 3: server_name (0x0000) containing release-assets.githubusercontent.com
+        uint16_t hlen = static_cast<uint16_t>(host.size());
+        uint16_t sni_list_len = static_cast<uint16_t>(3 + hlen);
+        uint16_t sni_ext_len = static_cast<uint16_t>(2 + sni_list_len);
+        exts.push_back(0x00); exts.push_back(0x00);
+        exts.push_back(static_cast<uint8_t>((sni_ext_len >> 8) & 0xFF));
+        exts.push_back(static_cast<uint8_t>(sni_ext_len & 0xFF));
+        exts.push_back(static_cast<uint8_t>((sni_list_len >> 8) & 0xFF));
+        exts.push_back(static_cast<uint8_t>(sni_list_len & 0xFF));
+        exts.push_back(0x00); // host_name type
+        exts.push_back(static_cast<uint8_t>((hlen >> 8) & 0xFF));
+        exts.push_back(static_cast<uint8_t>(hlen & 0xFF));
+        exts.insert(exts.end(), host.begin(), host.end());
+
+        std::vector<uint8_t> body;
+        body.push_back(0x01); // ClientHello
+        body.push_back(0x00); body.push_back(0x00); body.push_back(0x00); // placeholder length
+        body.push_back(0x03); body.push_back(0x03); // TLS 1.2 legacy version
+        body.insert(body.end(), 32, 0x11); // Random
+        body.push_back(0x00); // Session ID len 0
+        body.push_back(0x00); body.push_back(0x02); body.push_back(0x13); body.push_back(0x01); // Cipher suite
+        body.push_back(0x01); body.push_back(0x00); // Compression
+        body.push_back(static_cast<uint8_t>((exts.size() >> 8) & 0xFF));
+        body.push_back(static_cast<uint8_t>(exts.size() & 0xFF));
+        body.insert(body.end(), exts.begin(), exts.end());
+        size_t hs_len = body.size() - 4;
+        body[1] = static_cast<uint8_t>((hs_len >> 16) & 0xFF);
+        body[2] = static_cast<uint8_t>((hs_len >> 8) & 0xFF);
+        body[3] = static_cast<uint8_t>(hs_len & 0xFF);
+
+        std::vector<uint8_t> pq_ch;
+        pq_ch.push_back(0x16); pq_ch.push_back(0x03); pq_ch.push_back(0x01);
+        pq_ch.push_back(static_cast<uint8_t>((body.size() >> 8) & 0xFF));
+        pq_ch.push_back(static_cast<uint8_t>(body.size() & 0xFF));
+        pq_ch.insert(pq_ch.end(), body.begin(), body.end());
+
+        // Before-fix proof: single 1,380-byte MSS read misses SNI, while expected_tls_client_hello_size detects truncation!
+        CHECK(pq_ch.size() > 1500, "PQ ClientHello exceeds 1,380-byte MSS (#45)");
+        CHECK(DpiEngine::expected_tls_client_hello_size(pq_ch.data(), 1380) == pq_ch.size(),
+              "expected_tls_client_hello_size detects full PQ ClientHello size from truncated 1,380B first segment (#45)");
+        CHECK(!DpiEngine::find_sni_in_handshake(pq_ch.data() + 5, 1380 - 5).has_value(),
+              "Truncated 1,380B first segment misses SNI (confirming v1.6.0 root cause, #45)");
+        // After-fix proof: reassembled full PQ ClientHello finds exact SNI and splits right through midpoint!
+        auto span = DpiEngine::find_sni_in_handshake(pq_ch.data() + 5, pq_ch.size() - 5);
+        CHECK(span.has_value() && span->host == host,
+              "Reassembled full PQ ClientHello locates release-assets.githubusercontent.com SNI (#45)");
+        auto frags = DpiEngine::build_fragments(pq_ch.data(), pq_ch.size(), true, 40, false, true);
+        CHECK(frags.size() == 3, "Reassembled PQ ClientHello produces surgical 3-segment SNI-midpoint split (#45)");
+        std::vector<uint8_t> rejoined;
+        for (const auto& f : frags) rejoined.insert(rejoined.end(), f.begin(), f.end());
+        CHECK(rejoined == pq_ch, "Rejoined PQ ClientHello fragments are byte-for-byte lossless (#45)");
+        // Verify SNI string does NOT appear intact in any single fragment
+        bool intact_in_any = false;
+        for (const auto& f : frags) {
+            std::string fs(reinterpret_cast<const char*>(f.data()), f.size());
+            if (fs.find(host) != std::string::npos) intact_in_any = true;
+        }
+        CHECK(!intact_in_any, "SNI release-assets.githubusercontent.com is split across TCP segments (0 intact copies, #45)");
+
+        // #47: Multi-IP DNS A-record response parsing (simulating Fastly 4-IP answer for release-assets.githubusercontent.com)
+        std::vector<uint8_t> dns_resp = {
+            0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00,
+            0x01, 'a', 0x00, 0x00, 0x01, 0x00, 0x01
+        };
+        uint8_t fastly_oct3[4] = {108, 109, 110, 111};
+        for (uint8_t o3 : fastly_oct3) {
+            uint8_t rr[] = {0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x04, 185, 199, o3, 133};
+            dns_resp.insert(dns_resp.end(), std::begin(rr), std::end(rr));
+        }
+        auto all_ips = EncryptedDnsResolver::extract_all_ipv4_from_dns_response(dns_resp.data(), dns_resp.size());
+        CHECK(all_ips.size() == 4 && all_ips[0] == "185.199.108.133" && all_ips[3] == "185.199.111.133",
+              "extract_all_ipv4_from_dns_response returns all 4 Fastly edge IPs for failover (#47)");
+
+        // #44: AdapterMonitor consume_force_restart_flag defaults false
+        AdapterMonitor am_test;
+        CHECK(!am_test.consume_force_restart_flag(), "AdapterMonitor force_restart flag defaults false (#44)");
+    }
+
+    std::cout << "[PASS] All " << g_pass << " VIRUS v1.6.1 C++23 core unit tests passed!\n";
     return 0;
 }

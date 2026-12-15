@@ -1245,6 +1245,17 @@ private:
                 break;
             }
 
+            case WM_POWERBROADCAST:
+                if (w == PBT_APMSUSPEND) {
+                    engine_.on_system_suspend();
+                    return TRUE;
+                }
+                if (w == PBT_APMRESUMEAUTOMATIC || w == PBT_APMRESUMESUSPEND) {
+                    engine_.on_system_resume();
+                    return TRUE;
+                }
+                break;
+
             case WM_SYSCOMMAND:
                 if ((w & 0xFFF0) == SC_MINIMIZE && settings_.minimize_to_tray) {
                     hide_to_tray();

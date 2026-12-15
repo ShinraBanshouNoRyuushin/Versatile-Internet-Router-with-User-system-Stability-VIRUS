@@ -17,8 +17,14 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#undef small
+#undef min
+#undef max
 #endif
 
 namespace virus {
@@ -41,6 +47,16 @@ class DpiEngine {
 public:
     static bool is_tls_client_hello(const uint8_t* data, size_t len) {
         return data && len >= 6 && data[0] == 0x16 && data[1] == 0x03 && data[5] == 0x01;
+    }
+
+    // Returns full expected TLS record byte length (5 + rec_len, capped at 16384) for a ClientHello,
+    // or 0 if not a TLS ClientHello. Used to reassemble Post-Quantum (X25519MLKEM768) multi-segment ClientHellos (#45).
+    static size_t expected_tls_client_hello_size(const uint8_t* data, size_t len) {
+        if (!is_tls_client_hello(data, len)) return 0;
+        uint16_t rec_len = static_cast<uint16_t>((uint16_t(data[3]) << 8) | data[4]);
+        if (rec_len == 0) return 0;
+        size_t total = 5 + static_cast<size_t>(rec_len);
+        return std::min<size_t>(total, 16384);
     }
 
     static bool is_http_request(const uint8_t* data, size_t len) {
@@ -79,6 +95,7 @@ public:
                     return SniSpan{start, end, host};
                 }
             }
+            if (ext_len > ext_end - pos) break;
             pos += ext_len;
         }
         return std::nullopt;

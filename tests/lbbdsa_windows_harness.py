@@ -16,6 +16,7 @@ import ctypes.wintypes as wt
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -366,7 +367,13 @@ def main():
         log_text = open("virus_live.log", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("virus_live.log") else ""
         log_lines = [ln for ln in log_text.splitlines() if ln.strip()]
         ansi_clean = ("\x1b[" not in log_text)
-        log_ok = len(log_lines) >= 2 and ("VIRUS v1.6.0 started" in log_text) and ansi_clean
+        expected_ver = "1.6.1"
+        ver_hdr = Path(__file__).resolve().parent.parent / "src" / "version.hpp"
+        if ver_hdr.exists():
+            m_ver = re.search(r'VIRUS_VERSION\s*=\s*"([^"]+)"', ver_hdr.read_text(encoding="utf-8", errors="ignore"))
+            if m_ver:
+                expected_ver = m_ver.group(1)
+        log_ok = len(log_lines) >= 2 and (f"VIRUS v{expected_ver} started" in log_text) and ansi_clean
         sb_cfg_text = open("singbox_runtime.json", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("singbox_runtime.json") else ""
         no_subnet_overlap = ("172.16.0.0/12" not in sb_cfg_text)
         dns_detour_direct = ('"detour": "direct"' in sb_cfg_text)
@@ -958,7 +965,7 @@ def main():
             s.close()
             t_pq.join(timeout=3)
             pq_srv.close()
-            st_pq = http_get_json("http://127.0.0.1:19091/api/status")
+            st_pq = ctrl_api("/api/status")
             rejoined = b"".join(pq_received)
             report["checks"]["pq_clienthello_reassembly_live"] = {
                 "pass": (ack == b"PQ_OK" and rejoined == pq_ch and st_pq.get("pq_clienthello_reassembled", 0) >= 1),
@@ -969,6 +976,7 @@ def main():
             }
         except Exception as e:
             report["checks"]["pq_clienthello_reassembly_live"] = {"pass": False, "error": str(e)}
+        print(f"[LBBDSA] PQ ClientHello Reassembly (#45): {report['checks']['pq_clienthello_reassembly_live']}")
 
         # B. Live TCP half-close (FIN) relay test through 127.0.0.1:10808 (#46)
         try:
@@ -1021,6 +1029,7 @@ def main():
             }
         except Exception as e:
             report["checks"]["tcp_half_close_relay_live"] = {"pass": False, "error": str(e)}
+        print(f"[LBBDSA] TCP Half-Close Relay (#46): {report['checks']['tcp_half_close_relay_live']}")
 
         # C. Live HTTPS TLS 1.3 handshake to release-assets.githubusercontent.com via VIRUS GreenDPI (#45, #47)
         try:
@@ -1043,19 +1052,20 @@ def main():
             }
         except Exception as e:
             report["checks"]["release_assets_https_live"] = {"pass": False, "error": str(e)}
+        print(f"[LBBDSA] release-assets HTTPS Live (#45/#47): {report['checks']['release_assets_https_live']}")
 
         # D. Live Windows Sleep/Resume recovery via POST /api/power/resume (#44)
         try:
-            st_before = http_get_json("http://127.0.0.1:19091/api/status")
+            st_before = ctrl_api("/api/status")
             pid_before = st_before.get("singbox_pid", 0)
-            req_pr = urllib.request.Request("http://127.0.0.1:19091/api/power/resume", data=b"", method="POST")
-            with urllib.request.urlopen(req_pr, timeout=5) as r_pr:
-                pr_body = json.loads(r_pr.read().decode("utf-8"))
+            pr_body = ctrl_api("/api/power/resume", "POST", "")
             st_after = st_before
-            for _ in range(20):
+            for _ in range(30):
                 time.sleep(0.5)
-                st_after = http_get_json("http://127.0.0.1:19091/api/status")
-                if st_after.get("power_resume_count", 0) >= 1 and st_after.get("singbox_running", False):
+                st_after = ctrl_api("/api/status")
+                if (st_after.get("power_resume_count", 0) >= 1
+                        and st_after.get("singbox_running", False)
+                        and (pid_before == 0 or st_after.get("singbox_pid", 0) != pid_before)):
                     break
             pid_after = st_after.get("singbox_pid", 0)
             report["checks"]["post_sleep_resume_recovery_live"] = {
@@ -1067,6 +1077,7 @@ def main():
             }
         except Exception as e:
             report["checks"]["post_sleep_resume_recovery_live"] = {"pass": False, "error": str(e)}
+        print(f"[LBBDSA] Post-Sleep Resume Recovery (#44): {report['checks']['post_sleep_resume_recovery_live']}")
 
         mp4_path = OUT_DIR / "virus_lbbdsa_walkthrough.mp4"
         import imageio_ffmpeg

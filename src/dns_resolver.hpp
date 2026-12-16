@@ -17,10 +17,16 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <winhttp.h>
+#undef small
+#undef min
+#undef max
 #endif
 
 namespace virus {
@@ -82,10 +88,11 @@ public:
         return false;
     }
 
-    // Resolves a hostname to an IPv4 string via configured GreenTunnel DNS mode (DoH / DoT / Plain)
-    std::string resolve_ipv4(const std::string& host) {
-        if (host.empty() || is_ipv4_literal(host)) return host;
-        if (is_localhost_name(host)) return "127.0.0.1";
+    // Resolves a hostname to all returned IPv4 A records via configured GreenTunnel DNS mode (DoH / DoT / Plain) (#47)
+    std::vector<std::string> resolve_ipv4_all(const std::string& host) {
+        if (host.empty()) return {};
+        if (is_ipv4_literal(host)) return {host};
+        if (is_localhost_name(host)) return {"127.0.0.1"};
 
         std::string mode, p_url, f_url, p_dns;
         bool strict = true;
@@ -97,8 +104,8 @@ public:
             std::lock_guard lk(mu_);
             if (!enabled_ || dns_mode_ == "system") return {};
             auto it = cache_.find(key);
-            if (it != cache_.end() && it->second.expires > now) {
-                return it->second.ip;
+            if (it != cache_.end() && it->second.expires > now && !it->second.ips.empty()) {
+                return it->second.ips;
             }
             mode = dns_mode_;
             p_url = primary_url_;
@@ -110,29 +117,35 @@ public:
 
 #ifdef _WIN32
         auto query = build_dns_a_query(key);
-        std::string ip;
+        std::vector<std::string> ips;
         if (mode == "plain") {
-            ip = udp_plain_dns_query(p_dns, query);
+            ips = udp_plain_dns_query_all(p_dns, query);
         } else {
             // DoH primary + fallback (also used as HTTPS-encrypted fallback for DoT)
-            ip = doh_post_query(p_url, query);
-            if (ip.empty() && !f_url.empty() && f_url != p_url) {
-                ip = doh_post_query(f_url, query);
+            ips = doh_post_query_all(p_url, query);
+            if (ips.empty() && !f_url.empty() && f_url != p_url) {
+                ips = doh_post_query_all(f_url, query);
             }
-            if (ip.empty() && !strict && !p_dns.empty()) {
-                ip = udp_plain_dns_query(p_dns, query);
+            if (ips.empty() && !strict && !p_dns.empty()) {
+                ips = udp_plain_dns_query_all(p_dns, query);
             }
         }
-        if (!ip.empty()) {
+        if (!ips.empty()) {
             std::lock_guard lk(mu_);
             if (cache_.size() >= max_entries) cache_.clear();
-            cache_[key] = CacheEntry{ip, now + std::chrono::seconds(180)};
+            cache_[key] = CacheEntry{ips, now + std::chrono::seconds(180)};
         }
-        return ip;
+        return ips;
 #else
         (void)mode; (void)p_url; (void)f_url; (void)p_dns; (void)strict; (void)max_entries;
         return {};
 #endif
+    }
+
+    // Resolves a hostname to the first IPv4 string via configured GreenTunnel DNS mode (DoH / DoT / Plain)
+    std::string resolve_ipv4(const std::string& host) {
+        auto ips = resolve_ipv4_all(host);
+        return ips.empty() ? std::string{} : ips.front();
     }
 
     static std::vector<uint8_t> build_dns_a_query(const std::string& host) {
@@ -164,8 +177,9 @@ public:
         return q;
     }
 
-    static std::string extract_first_ipv4_from_dns_response(const uint8_t* resp, size_t len) {
-        if (!resp || len < 12) return {};
+    static std::vector<std::string> extract_all_ipv4_from_dns_response(const uint8_t* resp, size_t len) {
+        std::vector<std::string> ips;
+        if (!resp || len < 12) return ips;
         uint16_t qdcount = static_cast<uint16_t>((uint16_t(resp[4]) << 8) | resp[5]);
         uint16_t ancount = static_cast<uint16_t>((uint16_t(resp[6]) << 8) | resp[7]);
         size_t pos = 12;
@@ -180,27 +194,35 @@ public:
             return false;
         };
         for (uint16_t i = 0; i < qdcount; ++i) {
-            if (!skip_name(pos) || pos + 4 > len) return {};
+            if (!skip_name(pos) || pos + 4 > len) return ips;
             pos += 4;
         }
         for (uint16_t i = 0; i < ancount; ++i) {
-            if (!skip_name(pos) || pos + 10 > len) return {};
+            if (!skip_name(pos) || pos + 10 > len) break;
             uint16_t rtype = static_cast<uint16_t>((uint16_t(resp[pos]) << 8) | resp[pos + 1]);
             uint16_t rdlen = static_cast<uint16_t>((uint16_t(resp[pos + 8]) << 8) | resp[pos + 9]);
             pos += 10;
-            if (pos + rdlen > len) return {};
+            if (pos + rdlen > len) break;
             if (rtype == 1 && rdlen == 4) {
-                return std::to_string(resp[pos]) + "." + std::to_string(resp[pos + 1]) + "." +
-                       std::to_string(resp[pos + 2]) + "." + std::to_string(resp[pos + 3]);
+                std::string ip = std::to_string(resp[pos]) + "." + std::to_string(resp[pos + 1]) + "." +
+                                 std::to_string(resp[pos + 2]) + "." + std::to_string(resp[pos + 3]);
+                if (std::find(ips.begin(), ips.end(), ip) == ips.end()) {
+                    ips.push_back(std::move(ip));
+                }
             }
             pos += rdlen;
         }
-        return {};
+        return ips;
+    }
+
+    static std::string extract_first_ipv4_from_dns_response(const uint8_t* resp, size_t len) {
+        auto ips = extract_all_ipv4_from_dns_response(resp, len);
+        return ips.empty() ? std::string{} : ips.front();
     }
 
 private:
 #ifdef _WIN32
-    static std::string udp_plain_dns_query(const std::string& server_ip, const std::vector<uint8_t>& wire_q) {
+    static std::vector<std::string> udp_plain_dns_query_all(const std::string& server_ip, const std::vector<uint8_t>& wire_q) {
         if (server_ip.empty() || wire_q.empty()) return {};
         SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (s == INVALID_SOCKET) return {};
@@ -220,10 +242,10 @@ private:
         int got = recvfrom(s, reinterpret_cast<char*>(buf), sizeof(buf), 0, nullptr, nullptr);
         closesocket(s);
         if (got <= 12) return {};
-        return extract_first_ipv4_from_dns_response(buf, static_cast<size_t>(got));
+        return extract_all_ipv4_from_dns_response(buf, static_cast<size_t>(got));
     }
 
-    static std::string doh_post_query(const std::string& url, const std::vector<uint8_t>& wire_q) {
+    static std::vector<std::string> doh_post_query_all(const std::string& url, const std::vector<uint8_t>& wire_q) {
         int wlen = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), static_cast<int>(url.size()), nullptr, 0);
         if (wlen <= 0) return {};
         std::wstring wurl(static_cast<size_t>(wlen), L'\0');
@@ -267,12 +289,12 @@ private:
         WinHttpCloseHandle(hReq);
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
-        return extract_first_ipv4_from_dns_response(body.data(), body.size());
+        return extract_all_ipv4_from_dns_response(body.data(), body.size());
     }
 #endif
 
     struct CacheEntry {
-        std::string ip;
+        std::vector<std::string> ips;
         std::chrono::steady_clock::time_point expires;
     };
 

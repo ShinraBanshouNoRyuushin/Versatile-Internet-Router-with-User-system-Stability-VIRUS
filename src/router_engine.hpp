@@ -235,9 +235,11 @@ public:
         });
         adapter_monitor_.set_change_callback([this]() {
             if (!running_.load(std::memory_order_acquire)) return;
+            bool force_rst = adapter_monitor_.consume_force_restart_flag();
             doh_resolver_.clear_cache();
+            if (force_rst) close_all_active_connections();
             auto prof = rule_engine_.snapshot();
-            singbox_.reload(prof, rule_engine_.is_direct_bypass(), adapter_monitor_.snapshot(), get_app_settings());
+            singbox_.reload(prof, rule_engine_.is_direct_bypass(), adapter_monitor_.snapshot(), get_app_settings(), force_rst);
         });
         singbox_.set_log_callback([this](int lvl, const std::string& m) {
             add_log(static_cast<LogSeverity>(lvl), lvl == 0 ? 3 : 5, m);
@@ -331,6 +333,63 @@ public:
 
     uint64_t dpi_splits_count() const {
         return dpi_splits_count_.load(std::memory_order_relaxed);
+    }
+
+    uint64_t power_resume_count() const {
+        return power_resume_count_.load(std::memory_order_relaxed);
+    }
+
+    uint64_t pq_clienthello_reassembled() const {
+        return pq_clienthello_reassembled_.load(std::memory_order_relaxed);
+    }
+
+    // Called on Windows WM_POWERBROADCAST PBT_APMSUSPEND (#44)
+    void on_system_suspend() {
+        if (!running_.load(std::memory_order_acquire)) return;
+        add_log(LogSeverity::NORMAL, 5, "[Power] Windows entering sleep/standby — closing active relay sockets & clearing DNS cache");
+        doh_resolver_.clear_cache();
+#ifdef _WIN32
+        close_all_active_connections();
+#endif
+    }
+
+    // Called on Windows WM_POWERBROADCAST PBT_APMRESUMEAUTOMATIC / PBT_APMRESUMESUSPEND or /api/power/resume (#44)
+    void on_system_resume(bool bypass_debounce = false) {
+        if (!running_.load(std::memory_order_acquire)) return;
+        auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        int64_t prev_ms = last_resume_ms_.load(std::memory_order_acquire);
+        if (!bypass_debounce && prev_ms > 0 && (now_ms - prev_ms) < 5000) return;
+        last_resume_ms_.store(now_ms, std::memory_order_release);
+        if (resume_in_progress_.exchange(true, std::memory_order_acq_rel)) return;
+
+        std::thread([this]() {
+            struct Guard {
+                std::atomic<bool>& flag;
+                ~Guard() { flag.store(false, std::memory_order_release); }
+            } guard{resume_in_progress_};
+
+            add_log(LogSeverity::NORMAL, 5, "[Power] Windows resumed from sleep — flushing DNS cache, waiting for physical uplink, and recycling VIRUS-TUN...");
+            doh_resolver_.clear_cache();
+#ifdef _WIN32
+            close_all_active_connections();
+#endif
+            // Wait up to 6s for Wi-Fi/Ethernet DHCP & default gateway to re-associate after wake
+            for (int attempt = 0; attempt < 12 && running_.load(std::memory_order_acquire); ++attempt) {
+                adapter_monitor_.refresh_now();
+                if (adapter_monitor_.active_uplink_if_index() != 0) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            }
+            if (!running_.load(std::memory_order_acquire)) return;
+            doh_resolver_.clear_cache();
+            auto prof = rule_engine_.snapshot();
+            auto cfg = get_app_settings();
+            singbox_.reload(prof, rule_engine_.is_direct_bypass(), adapter_monitor_.snapshot(), cfg, /*force_restart=*/true);
+            power_resume_count_.fetch_add(1, std::memory_order_relaxed);
+            add_log(LogSeverity::NORMAL, 5, "[Power] Post-sleep recovery complete (uplink=" +
+                    adapter_monitor_.active_uplink_summary() + ", singbox_pid=" +
+                    std::to_string(singbox_.child_pid()) + ")");
+        }).detach();
     }
 
     ProxifierProfile get_profile() const { return rule_engine_.snapshot(); }
@@ -744,6 +803,10 @@ private:
         }
 
         uint32_t bind_if = adapter_monitor_.active_uplink_if_index();
+        if (bind_if == 0) {
+            adapter_monitor_.refresh_now();
+            bind_if = adapter_monitor_.active_uplink_if_index();
+        }
         if (!eval.bind_interface.empty() && !sb_detail::is_virus_dpi_adapter_ref(eval.bind_interface, cur_cfg)) {
             std::string ex; uint32_t custom_if = 0;
             if (adapter_monitor_.find_up_adapter(eval.bind_interface, ex, custom_if)) bind_if = custom_if;
@@ -753,12 +816,20 @@ private:
         UniqueSocket remote;
 
         if (eval.action_type == ActionType::DIRECT) {
-            std::string dial_host = target_host;
-            if (cur_cfg.doh_enabled && !EncryptedDnsResolver::is_ipv4_literal(dial_host) && !EncryptedDnsResolver::is_localhost_name(dial_host)) {
-                std::string doh_ip = doh_resolver_.resolve_ipv4(dial_host);
-                if (!doh_ip.empty()) dial_host = doh_ip;
+            std::vector<std::string> dial_targets;
+            if (cur_cfg.doh_enabled && !EncryptedDnsResolver::is_ipv4_literal(target_host) && !EncryptedDnsResolver::is_localhost_name(target_host)) {
+                dial_targets = doh_resolver_.resolve_ipv4_all(target_host);
             }
-            remote = net::connect_tcp(dial_host, target_port, bind_if, 8000, err);
+            if (dial_targets.empty()) {
+                dial_targets.push_back(target_host);
+            } else if (!cur_cfg.gt_strict_encrypted_dns) {
+                dial_targets.push_back(target_host);
+            }
+            for (size_t ti = 0; ti < dial_targets.size(); ++ti) {
+                int attempt_to = (dial_targets.size() > 1 && ti + 1 < dial_targets.size()) ? 4500 : 8000;
+                remote = net::connect_tcp(dial_targets[ti], target_port, bind_if, attempt_to, err);
+                if (remote.valid()) break;
+            }
         } else if (eval.action_type == ActionType::PROXY) {
             if (const auto* px = prof.find_proxy(eval.action_id)) {
                 remote = net::connect_via_proxy(*px, target_host, target_port, bind_if, 8000, err);
@@ -824,42 +895,85 @@ private:
             add_log(LogSeverity::NORMAL, col_k, app_tag + " - " + target_str + " open through " + used_desc + " (Rule: " + eval.rule_name + ")");
         }
 
-        char buf[16384];
+        BOOL c_ka = TRUE;
+        setsockopt(client.get(), SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<const char*>(&c_ka), sizeof(c_ka));
+        std::vector<char> buf(65536);
         bool first_client_chunk = http_initial_payload.empty();
-        while (running_.load(std::memory_order_acquire)) {
+        bool client_eof = false;
+        bool remote_eof = false;
+
+        while (running_.load(std::memory_order_acquire) && !(client_eof && remote_eof)) {
             fd_set rfds;
             FD_ZERO(&rfds);
-            FD_SET(client.get(), &rfds);
-            FD_SET(remote.get(), &rfds);
+            if (!client_eof) FD_SET(client.get(), &rfds);
+            if (!remote_eof) FD_SET(remote.get(), &rfds);
             timeval tv{1, 0};
             int sr = select(0, &rfds, nullptr, nullptr, &tv);
             if (sr < 0) break;
             if (sr == 0) continue;
 
-            if (FD_ISSET(client.get(), &rfds)) {
-                int n = recv(client.get(), buf, sizeof(buf), 0);
-                if (n <= 0) break;
-                bool send_ok = false;
-                if (first_client_chunk && apply_dpi) {
-                    bool did_split = false;
-                    send_ok = DpiEngine::send_payload_with_dpi(remote.get(), reinterpret_cast<const uint8_t*>(buf), static_cast<size_t>(n), dpi_cfg, did_split);
-                    if (did_split) dpi_splits_count_.fetch_add(1, std::memory_order_relaxed);
+            if (!client_eof && FD_ISSET(client.get(), &rfds)) {
+                int n = recv(client.get(), buf.data(), static_cast<int>(buf.size()), 0);
+                if (n < 0) break;
+                if (n == 0) {
+                    // Graceful TCP half-close: propagate FIN to remote while letting remote drain (#46)
+                    client_eof = true;
+                    shutdown(remote.get(), SD_SEND);
                 } else {
-                    send_ok = net::send_all(remote.get(), buf, static_cast<size_t>(n));
+                    size_t payload_len = static_cast<size_t>(n);
+                    bool send_ok = false;
+                    if (first_client_chunk && apply_dpi) {
+                        // Reassemble multi-segment Post-Quantum TLS ClientHello (e.g. Chrome X25519MLKEM768 ~1.8KB)
+                        // so SNI-midpoint fragmentation always sees the full ClientHello even across MSS boundaries (#45)
+                        size_t expected_tls = DpiEngine::expected_tls_client_hello_size(
+                            reinterpret_cast<const uint8_t*>(buf.data()), payload_len);
+                        if (expected_tls > payload_len && expected_tls <= buf.size()) {
+                            auto t_start = std::chrono::steady_clock::now();
+                            bool got_more = false;
+                            while (payload_len < expected_tls && running_.load(std::memory_order_acquire)) {
+                                auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - t_start).count();
+                                if (elapsed_ms >= 500) break;
+                                fd_set tfds;
+                                FD_ZERO(&tfds);
+                                FD_SET(client.get(), &tfds);
+                                timeval ttv{0, 150000};
+                                if (select(0, &tfds, nullptr, nullptr, &ttv) <= 0) break;
+                                int m = recv(client.get(), buf.data() + payload_len,
+                                             static_cast<int>(expected_tls - payload_len), 0);
+                                if (m <= 0) break;
+                                payload_len += static_cast<size_t>(m);
+                                got_more = true;
+                            }
+                            if (got_more) pq_clienthello_reassembled_.fetch_add(1, std::memory_order_relaxed);
+                        }
+                        bool did_split = false;
+                        send_ok = DpiEngine::send_payload_with_dpi(
+                            remote.get(), reinterpret_cast<const uint8_t*>(buf.data()), payload_len, dpi_cfg, did_split);
+                        if (did_split) dpi_splits_count_.fetch_add(1, std::memory_order_relaxed);
+                    } else {
+                        send_ok = net::send_all(remote.get(), buf.data(), payload_len);
+                    }
+                    first_client_chunk = false;
+                    if (!send_ok) break;
+                    lc->rec.bytes_sent += payload_len;
+                    total_sent_.fetch_add(payload_len, std::memory_order_relaxed);
+                    interval_sent_.fetch_add(payload_len, std::memory_order_relaxed);
                 }
-                first_client_chunk = false;
-                if (!send_ok) break;
-                lc->rec.bytes_sent += static_cast<uint64_t>(n);
-                total_sent_.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);
-                interval_sent_.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);
             }
-            if (FD_ISSET(remote.get(), &rfds)) {
-                int n = recv(remote.get(), buf, sizeof(buf), 0);
-                if (n <= 0) break;
-                if (!net::send_all(client.get(), buf, static_cast<size_t>(n))) break;
-                lc->rec.bytes_recv += static_cast<uint64_t>(n);
-                total_recv_.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);
-                interval_recv_.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);
+            if (!remote_eof && FD_ISSET(remote.get(), &rfds)) {
+                int n = recv(remote.get(), buf.data(), static_cast<int>(buf.size()), 0);
+                if (n < 0) break;
+                if (n == 0) {
+                    // Graceful TCP half-close: propagate FIN to client while letting client drain (#46)
+                    remote_eof = true;
+                    shutdown(client.get(), SD_SEND);
+                } else {
+                    if (!net::send_all(client.get(), buf.data(), static_cast<size_t>(n))) break;
+                    lc->rec.bytes_recv += static_cast<uint64_t>(n);
+                    total_recv_.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);
+                    interval_recv_.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);
+                }
             }
         }
 
@@ -1040,6 +1154,8 @@ private:
                       << "\"user_objects\":" << stb.user_objects << ","
                       << "\"dpi_enabled\":" << (get_app_settings().dpi_enabled ? "true" : "false") << ","
                       << "\"dpi_splits\":" << dpi_splits_count_.load(std::memory_order_relaxed) << ","
+                      << "\"pq_clienthello_reassembled\":" << pq_clienthello_reassembled_.load(std::memory_order_relaxed) << ","
+                      << "\"power_resume_count\":" << power_resume_count_.load(std::memory_order_relaxed) << ","
                       << "\"doh_enabled\":" << (get_app_settings().doh_enabled ? "true" : "false") << ","
                       << "\"adapter_name\":\"" << sb_detail::json_escape(get_app_settings().effective_adapter_name()) << "\","
                       << "\"adapter_stack\":\"" << sb_detail::json_escape(get_app_settings().adapter_stack) << "\","
@@ -1086,6 +1202,9 @@ private:
         } else if (req.rfind("POST /api/bypass/off", 0) == 0) {
             set_direct_bypass(false, false);
             resp_json << "{\"ok\":true,\"direct_bypass\":false}";
+        } else if (req.rfind("POST /api/power/resume", 0) == 0) {
+            on_system_resume(/*bypass_debounce=*/true);
+            resp_json << "{\"ok\":true,\"triggered\":true}";
         } else if (req.rfind("POST /api/privilege/", 0) == 0) {
             size_t sp = req.find(' ', 20);
             std::string target_s = (sp == std::string::npos) ? req.substr(20) : req.substr(20, sp - 20);
@@ -1131,6 +1250,10 @@ private:
     AppSettings app_settings_;
     EncryptedDnsResolver doh_resolver_;
     std::atomic<uint64_t> dpi_splits_count_{0};
+    std::atomic<uint64_t> pq_clienthello_reassembled_{0};
+    std::atomic<uint64_t> power_resume_count_{0};
+    std::atomic<int64_t> last_resume_ms_{0};
+    std::atomic<bool> resume_in_progress_{false};
     std::string exe_dir_;
     uint16_t control_port_ = DEFAULT_CONTROL_API_PORT;
     std::chrono::steady_clock::time_point start_tp_;

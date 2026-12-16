@@ -93,6 +93,10 @@ public:
         return active_uplink_if_.load(std::memory_order_acquire);
     }
 
+    bool consume_force_restart_flag() {
+        return force_restart_needed_.exchange(false, std::memory_order_acq_rel);
+    }
+
     std::string active_uplink_name() const {
         std::lock_guard lk(mu_);
         return active_uplink_name_;
@@ -288,11 +292,19 @@ public:
             active_uplink_desc_ = best_desc;
         }
 
-        if (prev_if != 0 && best_if != 0 && prev_if != best_if) {
-            emit_log(1, "[Adapter Monitor] Live uplink failover detected (zero restart): ifIndex " +
+        bool uplink_recovered = (had_initial_refresh_ && prev_if == 0 && best_if != 0);
+        bool uplink_switched  = (prev_if != 0 && best_if != 0 && prev_if != best_if);
+        had_initial_refresh_ = true;
+        if (uplink_switched) {
+            emit_log(1, "[Adapter Monitor] Live uplink failover detected: ifIndex " +
                         std::to_string(prev_if) + " -> " + best_desc);
+        } else if (uplink_recovered) {
+            emit_log(1, "[Adapter Monitor] Physical uplink recovered after drop/sleep: " + best_desc);
         }
-        if (adapters_changed) {
+        if (uplink_recovered || uplink_switched) {
+            force_restart_needed_.store(true, std::memory_order_release);
+        }
+        if (adapters_changed || uplink_recovered || uplink_switched) {
             ChangeCallback cb;
             {
                 std::lock_guard lk(cb_mu_);
@@ -320,6 +332,8 @@ private:
     std::string last_up_signature_;
     std::string virus_adapter_name_ = VIRUS_TUN_NAME;
     std::atomic<uint32_t> active_uplink_if_{0};
+    std::atomic<bool> force_restart_needed_{false};
+    bool had_initial_refresh_ = false;
     std::string active_uplink_name_;
     std::string active_uplink_desc_ = "Detecting...";
     std::atomic<bool> running_{false};

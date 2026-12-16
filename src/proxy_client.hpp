@@ -11,9 +11,15 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#undef small
+#undef min
+#undef max
 #endif
 
 namespace virus {
@@ -116,10 +122,15 @@ inline UniqueSocket connect_tcp(const std::string& host, uint16_t port, uint32_t
         int nodelay = 1;
         setsockopt(s.get(), IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
 
-        // Pin direct outbound sockets to physical uplink NIC to prevent VIRUS-TUN routing loops
-        if (bind_if_index != 0 && !is_loopback && p->ai_family == AF_INET) {
-            DWORD if_net = htonl(bind_if_index);
-            setsockopt(s.get(), IPPROTO_IP, IP_UNICAST_IF, reinterpret_cast<const char*>(&if_net), sizeof(if_net));
+        // Pin direct outbound sockets (IPv4 & IPv6) to physical uplink NIC to prevent VIRUS-TUN routing loops (#47)
+        if (bind_if_index != 0 && !is_loopback) {
+            if (p->ai_family == AF_INET) {
+                DWORD if_net = htonl(bind_if_index);
+                setsockopt(s.get(), IPPROTO_IP, IP_UNICAST_IF, reinterpret_cast<const char*>(&if_net), sizeof(if_net));
+            } else if (p->ai_family == AF_INET6) {
+                DWORD if_v6 = htonl(bind_if_index);
+                setsockopt(s.get(), IPPROTO_IPV6, IPV6_UNICAST_IF, reinterpret_cast<const char*>(&if_v6), sizeof(if_v6));
+            }
         }
 
         // Non-blocking connect with timeout
@@ -146,7 +157,9 @@ inline UniqueSocket connect_tcp(const std::string& host, uint16_t port, uint32_t
         if (connected) {
             nb = 0;
             ioctlsocket(s.get(), FIONBIO, &nb);
-            DWORD rw_to = 30000;
+            BOOL ka = TRUE;
+            setsockopt(s.get(), SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<const char*>(&ka), sizeof(ka));
+            DWORD rw_to = 60000;
             setsockopt(s.get(), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rw_to), sizeof(rw_to));
             setsockopt(s.get(), SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&rw_to), sizeof(rw_to));
             sock = std::move(s);

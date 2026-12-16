@@ -16,6 +16,7 @@ import ctypes.wintypes as wt
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -366,7 +367,13 @@ def main():
         log_text = open("virus_live.log", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("virus_live.log") else ""
         log_lines = [ln for ln in log_text.splitlines() if ln.strip()]
         ansi_clean = ("\x1b[" not in log_text)
-        log_ok = len(log_lines) >= 2 and ("VIRUS v1.6.0 started" in log_text) and ansi_clean
+        expected_ver = "1.6.1"
+        ver_hdr = Path(__file__).resolve().parent.parent / "src" / "version.hpp"
+        if ver_hdr.exists():
+            m_ver = re.search(r'VIRUS_VERSION\s*=\s*"([^"]+)"', ver_hdr.read_text(encoding="utf-8", errors="ignore"))
+            if m_ver:
+                expected_ver = m_ver.group(1)
+        log_ok = len(log_lines) >= 2 and (f"VIRUS v{expected_ver} started" in log_text) and ansi_clean
         sb_cfg_text = open("singbox_runtime.json", "r", encoding="utf-8", errors="ignore").read() if os.path.exists("singbox_runtime.json") else ""
         no_subnet_overlap = ("172.16.0.0/12" not in sb_cfg_text)
         dns_detour_direct = ('"detour": "direct"' in sb_cfg_text)
@@ -896,6 +903,181 @@ def main():
         }
         print(f"[LBBDSA] Sing-box Full Config GUI & '?' Help: pass={bool(dlg_sb) and help_popup_ok}")
         assert help_popup_ok, "Sing-box '?' parameter help popup did not open!"
+
+        # === v1.6.1 Live Checks (#44, #45, #46, #47, #48) ===
+        # A. Live Post-Quantum multi-segment TLS ClientHello reassembly through 127.0.0.1:10808 (#45)
+        try:
+            pq_host = b"release-assets.githubusercontent.com"
+            exts = bytearray()
+            exts += b"\x00\x33" + (1216).to_bytes(2, "big") + (b"\xAB" * 1216)
+            exts += b"\x00\x15" + (300).to_bytes(2, "big") + (b"\x00" * 300)
+            sni_list = b"\x00" + len(pq_host).to_bytes(2, "big") + pq_host
+            sni_ext = len(sni_list).to_bytes(2, "big") + sni_list
+            exts += b"\x00\x00" + len(sni_ext).to_bytes(2, "big") + sni_ext
+            body = bytearray(b"\x01\x00\x00\x00\x03\x03" + (b"\x11" * 32) + b"\x00\x00\x02\x13\x01\x01\x00")
+            body += len(exts).to_bytes(2, "big") + exts
+            hs_len = len(body) - 4
+            body[1:4] = hs_len.to_bytes(3, "big")
+            pq_ch = bytes(b"\x16\x03\x01" + len(body).to_bytes(2, "big") + body)
+
+            # Local inspect server for PQ split + half-close test
+            pq_received = []
+            pq_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            pq_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            pq_srv.bind(("127.0.0.1", 0))
+            pq_srv.listen(4)
+            pq_port = pq_srv.getsockname()[1]
+
+            def pq_accept():
+                try:
+                    pq_srv.settimeout(5)
+                    conn, _ = pq_srv.accept()
+                    conn.settimeout(2)
+                    chunks = []
+                    while True:
+                        try:
+                            d = conn.recv(4096)
+                            if not d:
+                                break
+                            chunks.append(d)
+                            if sum(len(x) for x in chunks) >= len(pq_ch):
+                                break
+                        except socket.timeout:
+                            break
+                    pq_received.extend(chunks)
+                    conn.sendall(b"PQ_OK")
+                    conn.close()
+                except Exception:
+                    pass
+
+            t_pq = threading.Thread(target=pq_accept, daemon=True)
+            t_pq.start()
+            s = socket.create_connection(("127.0.0.1", 10808), timeout=5)
+            s.sendall(b"\x05\x01\x00")
+            assert s.recv(2) == b"\x05\x00"
+            s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton("127.0.0.1") + pq_port.to_bytes(2, "big"))
+            assert s.recv(10)[1] == 0
+            # Send PQ ClientHello in TWO separate segments simulating 1380-byte MSS split!
+            s.sendall(pq_ch[:1380])
+            time.sleep(0.02)
+            s.sendall(pq_ch[1380:])
+            ack = s.recv(16)
+            s.close()
+            t_pq.join(timeout=3)
+            pq_srv.close()
+            st_pq = ctrl_api("/api/status")
+            rejoined = b"".join(pq_received)
+            report["checks"]["pq_clienthello_reassembly_live"] = {
+                "pass": (ack == b"PQ_OK" and rejoined == pq_ch and st_pq.get("pq_clienthello_reassembled", 0) >= 1),
+                "sent_bytes": len(pq_ch),
+                "received_bytes": len(rejoined),
+                "pq_clienthello_reassembled": st_pq.get("pq_clienthello_reassembled", 0),
+                "chunks": [len(c) for c in pq_received],
+            }
+        except Exception as e:
+            report["checks"]["pq_clienthello_reassembly_live"] = {"pass": False, "error": str(e)}
+        print(f"[LBBDSA] PQ ClientHello Reassembly (#45): {report['checks']['pq_clienthello_reassembly_live']}")
+
+        # B. Live TCP half-close (FIN) relay test through 127.0.0.1:10808 (#46)
+        try:
+            hc_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            hc_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            hc_srv.bind(("127.0.0.1", 0))
+            hc_srv.listen(4)
+            hc_port = hc_srv.getsockname()[1]
+
+            def hc_accept():
+                try:
+                    hc_srv.settimeout(5)
+                    conn, _ = hc_srv.accept()
+                    conn.settimeout(3)
+                    req_data = b""
+                    while True:
+                        d = conn.recv(4096)
+                        if not d:
+                            break
+                        req_data += d
+                    # Client already sent FIN (half-close); now send delayed response!
+                    time.sleep(0.15)
+                    conn.sendall(b"HALF_CLOSE_OK:" + req_data)
+                    conn.close()
+                except Exception:
+                    pass
+
+            t_hc = threading.Thread(target=hc_accept, daemon=True)
+            t_hc.start()
+            s = socket.create_connection(("127.0.0.1", 10808), timeout=5)
+            s.sendall(b"\x05\x01\x00")
+            assert s.recv(2) == b"\x05\x00"
+            s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton("127.0.0.1") + hc_port.to_bytes(2, "big"))
+            assert s.recv(10)[1] == 0
+            s.sendall(b"DOWNLOAD_REQ")
+            s.shutdown(socket.SHUT_WR)  # Trigger TCP half-close!
+            resp = b""
+            s.settimeout(4)
+            while True:
+                d = s.recv(4096)
+                if not d:
+                    break
+                resp += d
+            s.close()
+            t_hc.join(timeout=3)
+            hc_srv.close()
+            report["checks"]["tcp_half_close_relay_live"] = {
+                "pass": resp == b"HALF_CLOSE_OK:DOWNLOAD_REQ",
+                "response": resp.decode("utf-8", errors="replace"),
+            }
+        except Exception as e:
+            report["checks"]["tcp_half_close_relay_live"] = {"pass": False, "error": str(e)}
+        print(f"[LBBDSA] TCP Half-Close Relay (#46): {report['checks']['tcp_half_close_relay_live']}")
+
+        # C. Live HTTPS TLS 1.3 handshake to release-assets.githubusercontent.com via VIRUS GreenDPI (#45, #47)
+        try:
+            import ssl as _ssl
+            s = socket.create_connection(("127.0.0.1", 10808), timeout=8)
+            s.sendall(b"CONNECT release-assets.githubusercontent.com:443 HTTP/1.1\r\nHost: release-assets.githubusercontent.com:443\r\n\r\n")
+            hdr = s.recv(1024)
+            assert b"200" in hdr, f"CONNECT failed: {hdr!r}"
+            ctx = _ssl.create_default_context()
+            with ctx.wrap_socket(s, server_hostname="release-assets.githubusercontent.com") as ss:
+                ss.settimeout(8)
+                ss.sendall(b"HEAD / HTTP/1.1\r\nHost: release-assets.githubusercontent.com\r\nConnection: close\r\n\r\n")
+                first_resp = ss.recv(1024).decode("latin1", errors="replace")
+                status_line = first_resp.splitlines()[0] if first_resp else ""
+                tls_ver = ss.version()
+            report["checks"]["release_assets_https_live"] = {
+                "pass": status_line.startswith("HTTP/1."),
+                "tls_version": tls_ver,
+                "status_line": status_line,
+            }
+        except Exception as e:
+            report["checks"]["release_assets_https_live"] = {"pass": False, "error": str(e)}
+        print(f"[LBBDSA] release-assets HTTPS Live (#45/#47): {report['checks']['release_assets_https_live']}")
+
+        # D. Live Windows Sleep/Resume recovery via POST /api/power/resume (#44)
+        try:
+            st_before = ctrl_api("/api/status")
+            pid_before = st_before.get("singbox_pid", 0)
+            pr_body = ctrl_api("/api/power/resume", "POST", "")
+            st_after = st_before
+            for _ in range(30):
+                time.sleep(0.5)
+                st_after = ctrl_api("/api/status")
+                if (st_after.get("power_resume_count", 0) >= 1
+                        and st_after.get("singbox_running", False)
+                        and (pid_before == 0 or st_after.get("singbox_pid", 0) != pid_before)):
+                    break
+            pid_after = st_after.get("singbox_pid", 0)
+            report["checks"]["post_sleep_resume_recovery_live"] = {
+                "pass": (pr_body.get("ok") is True and st_after.get("power_resume_count", 0) >= 1 and st_after.get("singbox_running", False) and (pid_before == 0 or pid_after != pid_before)),
+                "pid_before": pid_before,
+                "pid_after": pid_after,
+                "power_resume_count": st_after.get("power_resume_count", 0),
+                "singbox_running": st_after.get("singbox_running", False),
+            }
+        except Exception as e:
+            report["checks"]["post_sleep_resume_recovery_live"] = {"pass": False, "error": str(e)}
+        print(f"[LBBDSA] Post-Sleep Resume Recovery (#44): {report['checks']['post_sleep_resume_recovery_live']}")
 
         mp4_path = OUT_DIR / "virus_lbbdsa_walkthrough.mp4"
         import imageio_ffmpeg

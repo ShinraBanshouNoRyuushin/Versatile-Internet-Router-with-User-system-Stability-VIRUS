@@ -1209,16 +1209,16 @@ public:
         return true;
     }
 
-    // Fast live reload of Sing-box routing table when .ppx rules, adapter settings, or NICs change
+    // Fast live reload of Sing-box routing table when .ppx rules, adapter settings, NICs, or power state change (#44)
     bool reload(const ProxifierProfile& prof, bool direct_bypass, const std::vector<AdapterInfo>& adapters,
-                const AppSettings& settings = AppSettings{}) {
+                const AppSettings& settings = AppSettings{}, bool force_restart = false) {
         if (!prof.options.tun_enabled || !settings.adapter_enabled) {
             if (is_running()) stop();
             return false;
         }
         if (exe_dir_.empty() || !is_process_elevated()) return false;
         std::string js = generate_singbox_config_json(prof, direct_bypass, adapters, settings);
-        if (js == last_config_json_ && is_running()) return true; // No effective TUN config change
+        if (!force_restart && js == last_config_json_ && is_running()) return true; // No effective TUN config change
         return start(prof, exe_dir_, direct_bypass, adapters, settings);
     }
 

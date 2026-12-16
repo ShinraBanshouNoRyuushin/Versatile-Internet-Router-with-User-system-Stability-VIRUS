@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.6.1] — 2026-12-16
+### Fixed
+- **Post-Sleep Windows Resume Recovery (#44):** Added `WM_POWERBROADCAST` (`PBT_APMSUSPEND`, `PBT_APMRESUMEAUTOMATIC`, `PBT_APMRESUMESUSPEND`) handling in `src/gui_main.hpp` + debounced `RouterEngine::on_system_suspend()` / `on_system_resume()`, wake-settle uplink polling (up to 6s for Wi-Fi/DHCP), forced `SingBoxBridge::reload(..., force_restart=true)` so Wintun routes, gVisor netstack sockets, and Go's HTTP/2 DoH pool are cleanly recycled even when the same NIC wakes with identical IP/name, plus `POST /api/power/resume` control endpoint.
+- **Post-Quantum Multi-Segment TLS ClientHello Reassembly (#45):** Added bounded 16 KiB TLS ClientHello reassembly (`DpiEngine::expected_tls_client_hello_size()`) in `RouterEngine::handle_client()` prior to `DpiEngine::send_payload_with_dpi()`, fixing SNI-midpoint DPI circumvention for modern Chrome/Edge/Firefox `X25519MLKEM768` (~1.8–2.0 KB) ClientHellos split across `VIRUS-TUN`'s 1,380-byte MSS on `release-assets.githubusercontent.com` and strict CDNs.
+- **Full TCP Half-Close (`FIN`) Relay Support (#46):** Replaced abrupt bidirectional teardown on single-sided `recv() == 0` with a proper `client_eof`/`remote_eof` directional `shutdown(..., SD_SEND)` relay state machine, `SO_KEEPALIVE`, and 64 KiB relay buffer to eliminate `endpoint not connected` aborts on CDN downloads and HTTP redirects.
+- **Multi-IP DoH Failover & IPv6 Unicast Interface Pinning (#47):** Upgraded `EncryptedDnsResolver` with `extract_all_ipv4_from_dns_response()` and `resolve_ipv4_all()` for multi-edge CDN failover (e.g., Fastly's 4 IPs for `release-assets.githubusercontent.com`), added `IPV6_UNICAST_IF` pinning for `AF_INET6` sockets in `src/proxy_client.hpp`, and added immediate `AdapterMonitor::refresh_now()` when `bind_if == 0`.
+- **Windows VM LBBDSA & Regression Coverage (#48):** Added C++23 unit tests and live Windows VM tests covering PQ multi-segment ClientHello reassembly, TCP half-close relay, live HTTPS to `release-assets.githubusercontent.com`, and live `/api/power/resume` wake recovery.
+
 ## [1.6.0] - 2026-12-09
 ### Added
 - **Per-Process Application Icons in Connections ListView (#35):** Attached a cached 16×16 `HIMAGELIST` (`LVSIL_SMALL`) to `lv_conns_` extracting live executable icons via `SHGetFileInfoW` from sing-box `processPath` / local PID / `SearchPathW`, with a clean Windows `.exe` fallback icon.
